@@ -1,6 +1,15 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { griftFilterAgents } from "./agents.js";
+import {
+  createCriticMcpServer,
+  createExtractorMcpServer,
+  createVerifierMcpServer,
+  getCapturedCriticOutput,
+  getCapturedExtractorOutput,
+  getCapturedVerifierOutput,
+  clearCapturedOutputs,
+} from "./analysis-tools.js";
 
 // Path to Claude Code CLI - explicitly set for Docker environment
 const CLAUDE_CLI_PATH = process.env.CLAUDE_CLI_PATH || "/usr/local/bin/claude";
@@ -430,11 +439,18 @@ export interface AnalysisResult {
 
 /**
  * Run the Ruthless Critic subagent
+ * Uses tool-based structured output with fallback to JSON parsing
  */
 async function runCritic(transcript: string, videoTitle: string): Promise<CriticOutput> {
   let result = "";
 
   console.log("[Critic] Starting analysis...");
+
+  // Clear any previous captured output
+  clearCapturedOutputs();
+
+  // Create the MCP server for the Critic tool
+  const criticMcpServer = createCriticMcpServer();
 
   for await (const message of query({
     prompt: `Analyze this video transcript for GriftFilter.
@@ -444,12 +460,15 @@ VIDEO TITLE: ${videoTitle}
 TRANSCRIPT:
 ${transcript}
 
-Remember: Output ONLY valid JSON matching the schema in your instructions. No preamble, no markdown.`,
+After analyzing, call the submit_critic_analysis tool with your complete analysis.`,
     options: {
       pathToClaudeCodeExecutable: CLAUDE_CLI_PATH,
       allowedTools: ["Read", "Grep", "Glob"],
       agents: {
         "ruthless-critic": griftFilterAgents["ruthless-critic"],
+      },
+      mcpServers: {
+        "griftfilter-critic": criticMcpServer,
       },
       permissionMode: "bypassPermissions",
       maxTurns: 10,
@@ -463,7 +482,16 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
   console.log("[Critic] Complete");
   console.log("[Critic] Raw output length:", result.length);
 
-  // Parse JSON from result and coerce to expected schema
+  // First, try to get the tool-captured output (preferred - guaranteed schema compliance)
+  const toolOutput = getCapturedCriticOutput();
+  if (toolOutput) {
+    console.log(`[Critic] Tool output captured - Deception: ${toolOutput.deception_score}, Substance: ${toolOutput.substance_score}`);
+    return toolOutput;
+  }
+
+  // Fallback: Parse JSON from result and coerce to expected schema
+  console.log("[Critic] No tool output captured, falling back to JSON parsing");
+  console.log("[Critic] Output preview:", result.substring(0, 500));
   const rawParsed = extractJson<Record<string, unknown>>(result, "Critic");
   const coerced = coerceCriticOutput(rawParsed);
   console.log(`[Critic] Coerced output - Deception: ${coerced.deception_score}, Substance: ${coerced.substance_score}`);
@@ -472,11 +500,15 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
 
 /**
  * Run the Extractor subagent
+ * Uses tool-based structured output with fallback to JSON parsing
  */
 async function runExtractor(transcript: string, criticOutput: CriticOutput): Promise<ExtractorOutput> {
   let result = "";
 
   console.log("[Extractor] Starting extraction...");
+
+  // Create the MCP server for the Extractor tool
+  const extractorMcpServer = createExtractorMcpServer();
 
   const prompt = `Extract actionable content from this video transcript.
 
@@ -488,7 +520,7 @@ ${JSON.stringify(criticOutput.valid_nuggets, null, 2)}
 FULL TRANSCRIPT (for context):
 ${transcript}
 
-Remember: Output ONLY valid JSON matching the schema in your instructions. No preamble, no markdown.`;
+After extracting, call the submit_extractor_output tool with your complete extraction.`;
 
   for await (const message of query({
     prompt,
@@ -497,6 +529,9 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
       allowedTools: ["Read", "Grep"],
       agents: {
         extractor: griftFilterAgents["extractor"],
+      },
+      mcpServers: {
+        "griftfilter-extractor": extractorMcpServer,
       },
       permissionMode: "bypassPermissions",
       maxTurns: 10,
@@ -510,11 +545,22 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
   console.log("[Extractor] Complete");
   console.log("[Extractor] Raw output length:", result.length);
 
+  // First, try to get the tool-captured output
+  const toolOutput = getCapturedExtractorOutput();
+  if (toolOutput) {
+    console.log(`[Extractor] Tool output captured - ${toolOutput.action_playbook.length} playbook steps`);
+    return toolOutput;
+  }
+
+  // Fallback: Parse JSON from result
+  console.log("[Extractor] No tool output captured, falling back to JSON parsing");
+  console.log("[Extractor] Output preview:", result.substring(0, 500));
   return extractJson<ExtractorOutput>(result, "Extractor");
 }
 
 /**
  * Run the Verifier subagent
+ * Uses tool-based structured output with fallback to JSON/markdown parsing
  */
 async function runVerifier(
   transcript: string,
@@ -524,6 +570,9 @@ async function runVerifier(
   let result = "";
 
   console.log("[Verifier] Starting verification...");
+
+  // Create the MCP server for the Verifier tool
+  const verifierMcpServer = createVerifierMcpServer();
 
   const prompt = `Verify the analysis of this video transcript.
 
@@ -540,7 +589,7 @@ ${JSON.stringify(extractorOutput, null, 2)}`
 ORIGINAL TRANSCRIPT:
 ${transcript}
 
-Remember: Output ONLY valid JSON matching the schema in your instructions. No preamble, no markdown.`;
+After verifying, call the submit_verifier_output tool with your complete verification.`;
 
   for await (const message of query({
     prompt,
@@ -549,6 +598,9 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
       allowedTools: ["Read", "Grep", "WebSearch", "WebFetch"],
       agents: {
         verifier: griftFilterAgents["verifier"],
+      },
+      mcpServers: {
+        "griftfilter-verifier": verifierMcpServer,
       },
       permissionMode: "bypassPermissions",
       maxTurns: 15,
@@ -562,7 +614,17 @@ Remember: Output ONLY valid JSON matching the schema in your instructions. No pr
   console.log("[Verifier] Complete");
   console.log("[Verifier] Raw output length:", result.length);
 
-  // Try to parse JSON first, fall back to markdown parsing
+  // First, try to get the tool-captured output
+  const toolOutput = getCapturedVerifierOutput();
+  if (toolOutput) {
+    console.log(`[Verifier] Tool output captured - Status: ${toolOutput.verification_status}, Adjusted scores: ${toolOutput.score_adjustments.adjusted_deception_score}/${toolOutput.score_adjustments.adjusted_substance_score}`);
+    return toolOutput;
+  }
+
+  // Fallback: Try to parse JSON, then markdown
+  console.log("[Verifier] No tool output captured, falling back to JSON/markdown parsing");
+  console.log("[Verifier] Output preview:", result.substring(0, 500));
+
   try {
     const rawParsed = extractJson<Record<string, unknown>>(result, "Verifier");
     const coerced = coerceVerifierOutput(rawParsed, criticOutput);
