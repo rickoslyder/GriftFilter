@@ -1,0 +1,188 @@
+import { v } from "convex/values";
+import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
+import { Id } from "./_generated/dataModel";
+
+// Extract YouTube video ID from various URL formats
+function extractYouTubeId(url: string): string | null {
+  const patterns = [
+    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/)([^&\n?#]+)/,
+    /^([a-zA-Z0-9_-]{11})$/, // Direct video ID
+  ];
+  for (const pattern of patterns) {
+    const match = url.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+export const submitVideo = mutation({
+  args: {
+    url: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const ytVideoId = extractYouTubeId(args.url);
+    if (!ytVideoId) {
+      throw new Error("Invalid YouTube URL");
+    }
+
+    // Check if video already exists
+    const existing = await ctx.db
+      .query("videos")
+      .withIndex("by_yt_video_id", (q) => q.eq("ytVideoId", ytVideoId))
+      .first();
+
+    if (existing) {
+      // CRITICAL FIX: Check if job exists and handle accordingly
+      const existingJob = await ctx.db
+        .query("analysisJobs")
+        .withIndex("by_video", (q) => q.eq("videoId", existing._id))
+        .first();
+
+      // If no job exists or job failed, create/reset job to allow retry
+      if (!existingJob) {
+        await ctx.db.insert("analysisJobs", {
+          videoId: existing._id,
+          status: "queued",
+          attempts: 0,
+          priority: 10,
+          createdAt: Date.now(),
+        });
+        return { videoId: existing._id, alreadyExists: true, jobCreated: true };
+      }
+
+      // If job failed, reset it
+      if (existingJob.status === "failed") {
+        await ctx.db.patch(existingJob._id, {
+          status: "queued",
+          attempts: 0,
+          lastError: undefined,
+          currentStep: undefined,
+          startedAt: undefined,
+          completedAt: undefined,
+        });
+        // Also reset video status
+        await ctx.db.patch(existing._id, {
+          status: "pending",
+          errorMessage: undefined,
+        });
+        return { videoId: existing._id, alreadyExists: true, jobReset: true };
+      }
+
+      return { videoId: existing._id, alreadyExists: true };
+    }
+
+    // Create video record
+    const videoId = await ctx.db.insert("videos", {
+      ytVideoId,
+      url: args.url,
+      title: "Loading...", // Will be updated when transcript is fetched
+      hasTimestamps: false,
+      status: "pending",
+      isPublic: true, // Public by default per user preference
+      createdAt: Date.now(),
+    });
+
+    // Create analysis job
+    await ctx.db.insert("analysisJobs", {
+      videoId,
+      status: "queued",
+      attempts: 0,
+      priority: 10,
+      createdAt: Date.now(),
+    });
+
+    return { videoId, alreadyExists: false };
+  },
+});
+
+export const getVideo = query({
+  args: { videoId: v.id("videos") },
+  handler: async (ctx, args) => {
+    return await ctx.db.get(args.videoId);
+  },
+});
+
+export const getVideoByYtId = query({
+  args: { ytVideoId: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("videos")
+      .withIndex("by_yt_video_id", (q) => q.eq("ytVideoId", args.ytVideoId))
+      .first();
+  },
+});
+
+export const listRecentVideos = query({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = args.limit ?? 20;
+    return await ctx.db
+      .query("videos")
+      .withIndex("by_public", (q) => q.eq("isPublic", true))
+      .order("desc")
+      .take(limit);
+  },
+});
+
+export const listVideosByChannel = query({
+  args: {
+    channelId: v.id("channels"),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = args.limit ?? 50;
+    return await ctx.db
+      .query("videos")
+      .withIndex("by_channel", (q) => q.eq("channelId", args.channelId))
+      .order("desc")
+      .take(limit);
+  },
+});
+
+// Internal queries/mutations for use by actions
+export const getVideoInternal = internalQuery({
+  args: { videoId: v.id("videos") },
+  handler: async (ctx, args) => {
+    return await ctx.db.get(args.videoId);
+  },
+});
+
+export const updateVideoStatus = internalMutation({
+  args: {
+    videoId: v.id("videos"),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("fetching_transcript"),
+      v.literal("analyzing"),
+      v.literal("completed"),
+      v.literal("failed")
+    ),
+    errorMessage: v.optional(v.string()),
+    analyzedAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const { videoId, ...updates } = args;
+    await ctx.db.patch(videoId, updates);
+  },
+});
+
+export const updateVideoMetadata = internalMutation({
+  args: {
+    videoId: v.id("videos"),
+    title: v.string(),
+    description: v.optional(v.string()),
+    thumbnailUrl: v.optional(v.string()),
+    duration: v.optional(v.number()),
+    channelName: v.optional(v.string()),
+    ytChannelId: v.optional(v.string()),
+    channelId: v.optional(v.id("channels")),
+    transcriptText: v.optional(v.string()),
+    hasTimestamps: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const { videoId, ...updates } = args;
+    await ctx.db.patch(videoId, updates);
+  },
+});
