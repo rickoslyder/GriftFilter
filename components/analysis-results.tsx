@@ -147,13 +147,13 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
           <CardTitle>The Verdict</CardTitle>
         </CardHeader>
         <CardContent>
-          <blockquote className="border-l-4 border-primary pl-4 text-lg italic">
+          <blockquote className="border-l-4 border-primary pl-4 text-lg italic break-words">
             {analysis.overallTake}
           </blockquote>
           {analysis.fairTake && (
             <div className="mt-4 rounded bg-muted p-4">
               <p className="text-sm font-medium text-muted-foreground">Fair Take (Verifier Adjusted)</p>
-              <p className="mt-1">{analysis.fairTake}</p>
+              <p className="mt-1 break-words">{analysis.fairTake}</p>
             </div>
           )}
         </CardContent>
@@ -163,25 +163,25 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
       <Tabs defaultValue="misleading" className="w-full">
         <TabsList className="grid w-full grid-cols-4">
           <TabsTrigger value="misleading" className="gap-1.5 text-xs sm:text-sm">
-            <AlertTriangle className="h-4 w-4 hidden sm:inline" />
+            <AlertTriangle aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
             <span className="hidden sm:inline">Misleading</span>
             <span className="sm:hidden">🚨</span>
             <span className="tabular-nums">({misleadingPoints.length})</span>
           </TabsTrigger>
           <TabsTrigger value="nuggets" className="gap-1.5 text-xs sm:text-sm">
-            <Lightbulb className="h-4 w-4 hidden sm:inline" />
+            <Lightbulb aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
             <span className="hidden sm:inline">Nuggets</span>
             <span className="sm:hidden">💡</span>
             <span className="tabular-nums">({validNuggets.length})</span>
           </TabsTrigger>
           <TabsTrigger value="playbook" className="gap-1.5 text-xs sm:text-sm">
-            <ListChecks className="h-4 w-4 hidden sm:inline" />
+            <ListChecks aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
             <span className="hidden sm:inline">Playbook</span>
             <span className="sm:hidden">📋</span>
             <span className="tabular-nums">({actionPlaybook.length})</span>
           </TabsTrigger>
           <TabsTrigger value="skipped" className="gap-1.5 text-xs sm:text-sm">
-            <SkipForward className="h-4 w-4 hidden sm:inline" />
+            <SkipForward aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
             <span className="hidden sm:inline">Skipped</span>
             <span className="sm:hidden">⏭️</span>
             <span className="tabular-nums">({hardPartsSkipped.length})</span>
@@ -227,12 +227,12 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                   </div>
                   <div>
                     <p className="text-sm font-medium">Why it's misleading:</p>
-                    <p className="text-sm text-muted-foreground">{point.why_misleading}</p>
+                    <p className="text-sm text-muted-foreground break-words">{point.why_misleading}</p>
                   </div>
                   {point.what_would_make_it_true && (
                     <div>
                       <p className="text-sm font-medium">When it might be true:</p>
-                      <p className="text-sm text-muted-foreground">{point.what_would_make_it_true}</p>
+                      <p className="text-sm text-muted-foreground break-words">{point.what_would_make_it_true}</p>
                     </div>
                   )}
                 </CardContent>
@@ -268,7 +268,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                   </div>
                   <div>
                     <p className="text-sm font-medium">When this works:</p>
-                    <p className="text-sm text-muted-foreground">{nugget.conditions_when_true}</p>
+                    <p className="text-sm text-muted-foreground break-words">{nugget.conditions_when_true}</p>
                   </div>
                 </CardContent>
               </Card>
@@ -296,7 +296,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <p className="text-sm">{step.details}</p>
+                    <p className="text-sm break-words">{step.details}</p>
                     <div className="flex flex-wrap gap-4 text-sm">
                       {step.time_estimate && (
                         <span className="text-muted-foreground">
@@ -344,9 +344,15 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                       <CardContent>
                         <ul className="space-y-2">
                           {checklist.items.map((item, j) => (
-                            <li key={j} className="flex items-center gap-2 text-sm">
-                              <input type="checkbox" className="h-4 w-4 rounded border-gray-300" />
-                              {item.replace(/^\[[ x]?\]\s*/, "")}
+                            <li key={j} className="text-sm">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  id={`checklist-${i}-item-${j}`}
+                                  className="h-4 w-4 rounded border-gray-300"
+                                />
+                                <span>{item.replace(/^\[[ x]?\]\s*/, "")}</span>
+                              </label>
                             </li>
                           ))}
                         </ul>
@@ -374,7 +380,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <ul className="space-y-2">
                   {hardPartsSkipped.map((part, i) => (
                     <li key={i} className="flex items-start gap-2">
-                      <svg
+                      <svg aria-hidden="true"
                         className="mt-1 h-4 w-4 shrink-0 text-orange-500"
                         fill="none"
                         viewBox="0 0 24 24"
@@ -405,7 +411,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <ul className="space-y-2">
                   {whatToIgnore.map((item, i) => (
                     <li key={i} className="flex items-start gap-2">
-                      <svg
+                      <svg aria-hidden="true"
                         className="mt-1 h-4 w-4 shrink-0 text-red-500"
                         fill="none"
                         viewBox="0 0 24 24"

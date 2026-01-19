@@ -10,6 +10,25 @@ http.route({
   path: "/webhook/analysis-complete",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Authenticate webhook request
+    const expectedSecret = process.env.WEBHOOK_SECRET;
+    const authHeader = request.headers.get("Authorization");
+
+    if (!expectedSecret) {
+      console.error("[Webhook] WEBHOOK_SECRET not configured");
+      return new Response(JSON.stringify({ error: "Server misconfigured" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (!authHeader || authHeader !== `Bearer ${expectedSecret}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     try {
       const body = await request.json();
 
@@ -60,65 +79,69 @@ http.route({
       console.log(`[Webhook] Received successful analysis for ${videoId}`);
       console.log(`[Webhook] Scores - Deception: ${finalDeceptionScore}, Substance: ${finalSubstanceScore}`);
 
-      // Update job status
-      await ctx.runMutation(internal.analysisJobs.updateStatus, {
-        videoId: videoId as Id<"videos">,
-        currentStep: "indexing_nuggets",
-      });
-
-      // Store analysis results
-      const analysisId = await ctx.runMutation(internal.analyses.createAnalysis, {
-        videoId: videoId as Id<"videos">,
-        overallTake: criticOutput.overall_take,
-        misleadingPoints: JSON.stringify(criticOutput.misleading_points),
-        validNuggetsRaw: JSON.stringify(criticOutput.valid_nuggets),
-        hardPartsSkipped: JSON.stringify(criticOutput.hard_parts_skipped || []),
-        deceptionScore: finalDeceptionScore ?? criticOutput.deception_score,
-        substanceScore: finalSubstanceScore ?? criticOutput.substance_score,
-        marketingRatio: criticOutput.marketing_to_instruction_ratio,
-        actionPlaybook: extractorOutput ? JSON.stringify(extractorOutput.action_playbook) : undefined,
-        checklists: extractorOutput ? JSON.stringify(extractorOutput.checklists) : undefined,
-        templates: extractorOutput ? JSON.stringify(extractorOutput.templates) : undefined,
-        whatToIgnore: extractorOutput ? JSON.stringify(extractorOutput.what_to_ignore) : undefined,
-        verifierCorrections: verifierOutput
-          ? JSON.stringify({
-              critic_corrections: verifierOutput.critic_corrections,
-              extractor_corrections: verifierOutput.extractor_corrections,
-              missed_context: verifierOutput.missed_context,
-            })
-          : undefined,
-        fairTake: verifierOutput?.fair_take,
-      });
-
-      // Create nugget records for vector indexing
-      if (criticOutput.valid_nuggets?.length > 0) {
-        await ctx.runMutation(internal.nuggets.createNuggetsFromAnalysis, {
+      // First batch: status update and analysis creation can run in parallel
+      const [analysisId, _] = await Promise.all([
+        ctx.runMutation(internal.analyses.createAnalysis, {
           videoId: videoId as Id<"videos">,
-          analysisId,
-          nuggets: criticOutput.valid_nuggets,
-          extractorOutput: extractorOutput
-            ? {
-                tools: extractorOutput.tools_mentioned,
-                principles: extractorOutput.key_principles,
-              }
+          overallTake: criticOutput.overall_take,
+          misleadingPoints: JSON.stringify(criticOutput.misleading_points),
+          validNuggetsRaw: JSON.stringify(criticOutput.valid_nuggets),
+          hardPartsSkipped: JSON.stringify(criticOutput.hard_parts_skipped || []),
+          deceptionScore: finalDeceptionScore ?? criticOutput.deception_score,
+          substanceScore: finalSubstanceScore ?? criticOutput.substance_score,
+          marketingRatio: criticOutput.marketing_to_instruction_ratio,
+          actionPlaybook: extractorOutput ? JSON.stringify(extractorOutput.action_playbook) : undefined,
+          checklists: extractorOutput ? JSON.stringify(extractorOutput.checklists) : undefined,
+          templates: extractorOutput ? JSON.stringify(extractorOutput.templates) : undefined,
+          whatToIgnore: extractorOutput ? JSON.stringify(extractorOutput.what_to_ignore) : undefined,
+          verifierCorrections: verifierOutput
+            ? JSON.stringify({
+                critic_corrections: verifierOutput.critic_corrections,
+                extractor_corrections: verifierOutput.extractor_corrections,
+                missed_context: verifierOutput.missed_context,
+              })
             : undefined,
-        });
+          fairTake: verifierOutput?.fair_take,
+        }),
+        ctx.runMutation(internal.analysisJobs.updateStatus, {
+          videoId: videoId as Id<"videos">,
+          currentStep: "indexing_nuggets",
+        }),
+      ]);
+
+      // Second batch: nuggets creation (if applicable), final status updates can run in parallel
+      const secondBatchPromises = [
+        ctx.runMutation(internal.analysisJobs.updateStatus, {
+          videoId: videoId as Id<"videos">,
+          status: "completed",
+        }),
+        ctx.runMutation(internal.videos.updateVideoStatus, {
+          videoId: videoId as Id<"videos">,
+          status: "completed",
+          analyzedAt: Date.now(),
+        }),
+      ];
+
+      // Add nugget creation to second batch if applicable
+      if (criticOutput.valid_nuggets?.length > 0) {
+        secondBatchPromises.push(
+          ctx.runMutation(internal.nuggets.createNuggetsFromAnalysis, {
+            videoId: videoId as Id<"videos">,
+            analysisId,
+            nuggets: criticOutput.valid_nuggets,
+            extractorOutput: extractorOutput
+              ? {
+                  tools: extractorOutput.tools_mentioned,
+                  principles: extractorOutput.key_principles,
+                }
+              : undefined,
+          })
+        );
       }
 
-      // Update job as completed
-      await ctx.runMutation(internal.analysisJobs.updateStatus, {
-        videoId: videoId as Id<"videos">,
-        status: "completed",
-      });
+      await Promise.all(secondBatchPromises);
 
-      // Update video status
-      await ctx.runMutation(internal.videos.updateVideoStatus, {
-        videoId: videoId as Id<"videos">,
-        status: "completed",
-        analyzedAt: Date.now(),
-      });
-
-      // Update channel metrics if channel exists
+      // Channel metrics update depends on updated video data
       const updatedVideo = await ctx.runQuery(internal.videos.getVideoInternal, {
         videoId: videoId as Id<"videos">
       });

@@ -8,8 +8,16 @@ import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { AnalysisProgress } from "@/components/analysis-progress";
-import { AnalysisResults } from "@/components/analysis-results";
+import dynamic from "next/dynamic";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+const AnalysisResults = dynamic(
+  () => import("@/components/analysis-results").then(mod => ({ default: mod.AnalysisResults })),
+  {
+    loading: () => <div className="animate-pulse bg-muted h-96 rounded-lg" />,
+    ssr: false
+  }
+);
 import { Button } from "@/components/ui/button";
 import { formatDuration, formatNumber } from "@/lib/utils";
 import { ArrowLeft, Share2, Check } from "lucide-react";
@@ -60,7 +68,7 @@ export default function VideoPage() {
           href="/"
           className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to Home
         </a>
         <Button
@@ -71,12 +79,12 @@ export default function VideoPage() {
         >
           {copied ? (
             <>
-              <Check className="h-4 w-4 text-green-500" />
+              <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
               Copied!
             </>
           ) : (
             <>
-              <Share2 className="h-4 w-4" />
+              <Share2 className="h-4 w-4" aria-hidden="true" />
               Share
             </>
           )}
@@ -92,6 +100,8 @@ export default function VideoPage() {
                 <img
                   src={video.thumbnailUrl}
                   alt={video.title}
+                  width={640}
+                  height={360}
                   className="h-full w-full rounded-t-lg object-cover"
                 />
                 {video.duration && (
@@ -128,7 +138,7 @@ export default function VideoPage() {
                 className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               >
                 Watch on YouTube
-                <svg
+                <svg aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                   width="14"
                   height="14"

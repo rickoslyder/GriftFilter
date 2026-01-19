@@ -21,6 +21,9 @@ export function VideoCard({ video }: VideoCardProps) {
             <img
               src={video.thumbnailUrl}
               alt={video.title}
+              width={320}
+              height={180}
+              loading="lazy"
               className="h-full w-full object-cover"
             />
             {video.duration && (
@@ -67,8 +70,8 @@ export function VideoCard({ video }: VideoCardProps) {
               <div className="h-2 w-2 animate-pulse rounded-full bg-yellow-500" />
               <span className="text-sm text-muted-foreground">
                 {video.status === "pending" && "Queued"}
-                {video.status === "fetching_transcript" && "Fetching transcript..."}
-                {video.status === "analyzing" && "Analyzing..."}
+                {video.status === "fetching_transcript" && "Fetching transcript…"}
+                {video.status === "analyzing" && "Analyzing…"}
                 {video.status === "failed" && "Failed"}
               </span>
             </div>

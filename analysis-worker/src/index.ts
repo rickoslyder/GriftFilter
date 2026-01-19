@@ -131,9 +131,17 @@ app.post("/analyze-async", async (req, res) => {
 
     console.log(`[Worker] Sending results to webhook for: ${videoId}`);
 
+    const webhookSecret = process.env.WEBHOOK_SECRET;
+    if (!webhookSecret) {
+      console.error("[Worker] WEBHOOK_SECRET not configured - webhook call will fail");
+    }
+
     const webhookResponse = await fetch(webhookUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(webhookSecret && { Authorization: `Bearer ${webhookSecret}` }),
+      },
       body: JSON.stringify(webhookPayload),
     });
 
@@ -149,9 +157,13 @@ app.post("/analyze-async", async (req, res) => {
 
     // Send error to webhook
     try {
+      const webhookSecret = process.env.WEBHOOK_SECRET;
       await fetch(webhookUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(webhookSecret && { Authorization: `Bearer ${webhookSecret}` }),
+        },
         body: JSON.stringify({
           videoId,
           success: false,

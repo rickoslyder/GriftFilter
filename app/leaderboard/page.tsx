@@ -8,8 +8,13 @@ import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { VideoCard } from "@/components/video-card";
+import dynamic from "next/dynamic";
 import { LeaderboardSkeleton } from "@/components/skeletons";
+
+const VideoCard = dynamic(
+  () => import("@/components/video-card").then(mod => ({ default: mod.VideoCard })),
+  { loading: () => <div className="animate-pulse bg-muted h-32 rounded-lg" /> }
+);
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 
@@ -29,7 +34,7 @@ export default function LeaderboardPage() {
   return (
     <div className="container py-10">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold">Leaderboard</h1>
+        <h1 className="text-3xl font-bold text-balance">Leaderboard</h1>
         <p className="mt-2 text-muted-foreground">
           Discover the best and worst of YouTube educational content
         </p>
@@ -152,6 +157,9 @@ function LeaderboardEntry({
             <img
               src={video.thumbnailUrl}
               alt={video.title || "Video thumbnail"}
+              width={112}
+              height={63}
+              loading="lazy"
               className="h-16 w-28 rounded object-cover"
             />
           </a>
@@ -166,7 +174,7 @@ function LeaderboardEntry({
             <p className="truncate text-sm text-muted-foreground">{video.channelName}</p>
           )}
           <p className="mt-1 text-xs italic text-muted-foreground line-clamp-1">
-            {analysis.overallTake.slice(0, 100)}...
+            {analysis.overallTake.slice(0, 100)}…
           </p>
         </div>
 

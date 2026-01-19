@@ -32,7 +32,7 @@ export default function ChannelPage() {
       <div className="container py-10">
         <div className="flex flex-col items-center justify-center space-y-4">
           <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          <p className="text-muted-foreground">Loading channel...</p>
+          <p className="text-muted-foreground">Loading channel…</p>
         </div>
       </div>
     );
@@ -46,11 +46,14 @@ export default function ChannelPage() {
           <img
             src={channel.thumbnailUrl}
             alt={channel.name}
+            width={96}
+            height={96}
+            loading="lazy"
             className="h-24 w-24 rounded-full"
           />
         )}
         <div className="flex-1">
-          <h1 className="text-3xl font-bold">{channel.name}</h1>
+          <h1 className="text-3xl font-bold text-balance">{channel.name}</h1>
           {channel.ytHandle && (
             <p className="text-muted-foreground">@{channel.ytHandle}</p>
           )}

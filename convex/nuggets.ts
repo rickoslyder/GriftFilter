@@ -136,52 +136,64 @@ export const createNuggetsFromAnalysis = internalMutation({
     const video = await ctx.db.get(args.videoId);
     const channelId = video?.channelId;
 
+    // Collect all insert operations into a single array
+    const insertPromises = [];
+
     // Create nugget records from critic's valid_nuggets
     for (const nugget of args.nuggets) {
-      await ctx.db.insert("nuggets", {
-        videoId: args.videoId,
-        analysisId: args.analysisId,
-        channelId,
-        insight: nugget.insight,
-        category: categorizeNugget(nugget.insight),
-        sourceQuote: nugget.quote,
-        timestamp: nugget.timestamp,
-        conditionsWhenTrue: nugget.conditions_when_true,
-        confidence: nugget.confidence,
-        isVerified: false,
-        createdAt: Date.now(),
-      });
+      insertPromises.push(
+        ctx.db.insert("nuggets", {
+          videoId: args.videoId,
+          analysisId: args.analysisId,
+          channelId,
+          insight: nugget.insight,
+          category: categorizeNugget(nugget.insight),
+          sourceQuote: nugget.quote,
+          timestamp: nugget.timestamp,
+          conditionsWhenTrue: nugget.conditions_when_true,
+          confidence: nugget.confidence,
+          isVerified: false,
+          createdAt: Date.now(),
+        })
+      );
     }
 
     // Create additional nuggets from extractor's tools and principles
     if (args.extractorOutput) {
       for (const tool of args.extractorOutput.tools) {
-        await ctx.db.insert("nuggets", {
-          videoId: args.videoId,
-          analysisId: args.analysisId,
-          channelId,
-          insight: `Tool: ${tool.tool} - ${tool.purpose}`,
-          category: "tool",
-          conditionsWhenTrue: `Pricing: ${tool.pricing}. Alternatives: ${tool.alternatives.join(", ")}`,
-          confidence: 0.9, // Tools are usually concrete
-          isVerified: false,
-          createdAt: Date.now(),
-        });
+        insertPromises.push(
+          ctx.db.insert("nuggets", {
+            videoId: args.videoId,
+            analysisId: args.analysisId,
+            channelId,
+            insight: `Tool: ${tool.tool} - ${tool.purpose}`,
+            category: "tool",
+            conditionsWhenTrue: `Pricing: ${tool.pricing}. Alternatives: ${tool.alternatives.join(", ")}`,
+            confidence: 0.9, // Tools are usually concrete
+            isVerified: false,
+            createdAt: Date.now(),
+          })
+        );
       }
 
       for (const principle of args.extractorOutput.principles) {
-        await ctx.db.insert("nuggets", {
-          videoId: args.videoId,
-          analysisId: args.analysisId,
-          channelId,
-          insight: principle.principle,
-          category: "principle",
-          conditionsWhenTrue: `${principle.explanation} Application: ${principle.application}`,
-          confidence: 0.7, // Principles are more subjective
-          isVerified: false,
-          createdAt: Date.now(),
-        });
+        insertPromises.push(
+          ctx.db.insert("nuggets", {
+            videoId: args.videoId,
+            analysisId: args.analysisId,
+            channelId,
+            insight: principle.principle,
+            category: "principle",
+            conditionsWhenTrue: `${principle.explanation} Application: ${principle.application}`,
+            confidence: 0.7, // Principles are more subjective
+            isVerified: false,
+            createdAt: Date.now(),
+          })
+        );
       }
     }
+
+    // Execute all inserts in parallel
+    await Promise.all(insertPromises);
   },
 });

@@ -65,7 +65,7 @@ export default function HomePage() {
   return (
     <div className="container py-10">
       <div className="mx-auto max-w-2xl text-center">
-        <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
+        <h1 className="text-4xl font-bold tracking-tight sm:text-5xl text-balance">
           Which YouTube gurus are{" "}
           <span className="text-red-500">full of shit</span>?
         </h1>
@@ -85,14 +85,18 @@ export default function HomePage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="flex gap-2">
             <Input
-              type="text"
-              placeholder="https://youtube.com/watch?v=..."
+              type="url"
+              name="youtube-url"
+              autoComplete="url"
+              spellCheck={false}
+              placeholder="https://youtube.com/watch?v=…"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               className="flex-1"
+              aria-label="YouTube video URL"
             />
             <Button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "Analyzing..." : "Analyze"}
+              {isSubmitting ? "Analyzing…" : "Analyze"}
             </Button>
           </form>
           {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
@@ -103,18 +107,22 @@ export default function HomePage() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
           <h2 className="text-2xl font-semibold">Recently Analyzed</h2>
           <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <Input
-              type="text"
+              type="search"
+              name="search"
+              autoComplete="off"
               placeholder="Search videos..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 pr-9"
+              aria-label="Search videos"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery("")}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
               >
                 <X className="h-4 w-4" />
               </button>

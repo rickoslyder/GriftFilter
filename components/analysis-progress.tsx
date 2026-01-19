@@ -70,7 +70,7 @@ export function AnalysisProgress({ video, job }: AnalysisProgressProps) {
               <div key={step.key} className="flex items-start gap-4">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2">
                   {isComplete ? (
-                    <svg
+                    <svg aria-hidden="true"
                       className="h-4 w-4 text-green-500"
                       fill="none"
                       viewBox="0 0 24 24"
