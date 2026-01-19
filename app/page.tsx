@@ -3,9 +3,10 @@
 // Force dynamic rendering to avoid static generation issues with Convex
 export const dynamic = "force-dynamic";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, Suspense } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
+import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,27 +16,29 @@ import { extractYouTubeId } from "@/lib/utils";
 import { Search, X } from "lucide-react";
 import type { Doc } from "@/convex/_generated/dataModel";
 
-export default function HomePage() {
+function HomePageContent() {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  // URL-synced search query: /?q=searchterm
+  const [searchQuery, setSearchQuery] = useQueryState("q", { defaultValue: "" });
 
   const submitVideo = useMutation(api.videos.submitVideo);
-  const recentVideos = useQuery(api.videos.listRecentVideos, { limit: 20 });
+  // Use combined query to fetch videos with analyses (eliminates N+1)
+  const recentVideosWithAnalyses = useQuery(api.videos.listRecentVideosWithAnalyses, { limit: 20 });
 
   // Filter videos based on search query
   const filteredVideos = useMemo(() => {
-    if (!recentVideos || !searchQuery.trim()) {
-      return recentVideos;
+    if (!recentVideosWithAnalyses || !searchQuery.trim()) {
+      return recentVideosWithAnalyses;
     }
     const query = searchQuery.toLowerCase();
-    return recentVideos.filter((video) => {
+    return recentVideosWithAnalyses.filter(({ video }) => {
       const titleMatch = video.title?.toLowerCase().includes(query);
       const channelMatch = video.channelName?.toLowerCase().includes(query);
       return titleMatch || channelMatch;
     });
-  }, [recentVideos, searchQuery]);
+  }, [recentVideosWithAnalyses, searchQuery]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,12 +132,12 @@ export default function HomePage() {
             )}
           </div>
         </div>
-        {recentVideos === undefined ? (
+        {recentVideosWithAnalyses === undefined ? (
           <HomePageSkeleton />
         ) : filteredVideos && filteredVideos.length > 0 ? (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {filteredVideos.map((video: Doc<"videos">) => (
-              <VideoCard key={video._id} video={video} />
+            {filteredVideos.map(({ video, analysis }) => (
+              <VideoCard key={video._id} video={video} analysis={analysis} />
             ))}
           </div>
         ) : searchQuery ? (
@@ -148,5 +151,14 @@ export default function HomePage() {
         )}
       </div>
     </div>
+  );
+}
+
+// Wrap in Suspense for nuqs (required for useQueryState)
+export default function HomePage() {
+  return (
+    <Suspense fallback={<HomePageSkeleton />}>
+      <HomePageContent />
+    </Suspense>
   );
 }

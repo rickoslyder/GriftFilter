@@ -8,10 +8,17 @@ import { Doc } from "@/convex/_generated/dataModel";
 
 interface VideoCardProps {
   video: Doc<"videos">;
+  // Pre-fetched analysis to avoid N+1 queries (optional for backward compatibility)
+  analysis?: Doc<"analyses"> | null;
 }
 
-export function VideoCard({ video }: VideoCardProps) {
-  const analysis = useQuery(api.analyses.getAnalysisByVideo, { videoId: video._id });
+export function VideoCard({ video, analysis: prefetchedAnalysis }: VideoCardProps) {
+  // Only fetch if analysis wasn't pre-fetched (backward compatibility)
+  const fetchedAnalysis = useQuery(
+    api.analyses.getAnalysisByVideo,
+    prefetchedAnalysis === undefined ? { videoId: video._id } : "skip"
+  );
+  const analysis = prefetchedAnalysis !== undefined ? prefetchedAnalysis : fetchedAnalysis;
 
   return (
     <a href={`/video/${video._id}`}>

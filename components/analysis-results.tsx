@@ -1,11 +1,14 @@
 "use client";
 
+import { useQueryState, parseAsStringEnum } from "nuqs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
 import { Doc } from "@/convex/_generated/dataModel";
 import { AlertTriangle, Lightbulb, ListChecks, SkipForward } from "lucide-react";
+
+const sectionParser = parseAsStringEnum(["misleading", "nuggets", "playbook", "skipped"] as const).withDefault("misleading");
 
 interface AnalysisResultsProps {
   video: Doc<"videos">;
@@ -64,6 +67,9 @@ function validateScore(score: number | undefined): number {
 }
 
 export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
+  // URL-synced section tab: /video/[id]?section=playbook
+  const [activeSection, setActiveSection] = useQueryState("section", sectionParser);
+
   // Safely parse all JSON fields with fallbacks
   const misleadingPoints = safeJsonParse<MisleadingPoint[]>(analysis.misleadingPoints, []);
   const validNuggets = safeJsonParse<ValidNugget[]>(analysis.validNuggetsRaw, []);
@@ -160,7 +166,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
       </Card>
 
       {/* Detailed Analysis */}
-      <Tabs defaultValue="misleading" className="w-full">
+      <Tabs value={activeSection} onValueChange={(v) => setActiveSection(v as typeof activeSection)} className="w-full">
         <TabsList className="grid w-full grid-cols-4">
           <TabsTrigger value="misleading" className="gap-1.5 text-xs sm:text-sm">
             <AlertTriangle aria-hidden="true" className="h-4 w-4 hidden sm:inline" />

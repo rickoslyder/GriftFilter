@@ -21,10 +21,10 @@ const AnalysisResults = dynamicImport(
 import { Button } from "@/components/ui/button";
 import { formatDuration, formatNumber } from "@/lib/utils";
 import { ArrowLeft, Share2, Check } from "lucide-react";
-import { useState } from "react";
+import { useState, Suspense } from "react";
 import { VideoDetailSkeleton } from "@/components/skeletons";
 
-export default function VideoPage() {
+function VideoPageContent() {
   const params = useParams();
   const videoId = params.id as Id<"videos">;
   const [copied, setCopied] = useState(false);
@@ -174,5 +174,14 @@ export default function VideoPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+// Wrap in Suspense for nuqs (used by AnalysisResults for section tabs)
+export default function VideoPage() {
+  return (
+    <Suspense fallback={<VideoDetailSkeleton />}>
+      <VideoPageContent />
+    </Suspense>
   );
 }

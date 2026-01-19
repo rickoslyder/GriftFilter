@@ -126,6 +126,37 @@ export const listRecentVideos = query({
   },
 });
 
+// Combined query to fetch videos with their analyses in a single query handler
+// This eliminates the N+1 pattern where each VideoCard fetched its own analysis
+export const listRecentVideosWithAnalyses = query({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = args.limit ?? 20;
+    const videos = await ctx.db
+      .query("videos")
+      .withIndex("by_public", (q) => q.eq("isPublic", true))
+      .order("desc")
+      .take(limit);
+
+    // Fetch analyses in parallel within the same query handler
+    // This is still N queries to the DB, but happens server-side in one round-trip
+    const results = await Promise.all(
+      videos.map(async (video) => {
+        const analysis = await ctx.db
+          .query("analyses")
+          .withIndex("by_video", (q) => q.eq("videoId", video._id))
+          .order("desc")
+          .first();
+        return { video, analysis };
+      })
+    );
+
+    return results;
+  },
+});
+
 export const listVideosByChannel = query({
   args: {
     channelId: v.id("channels"),

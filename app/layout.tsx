@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { NuqsAdapter } from "nuqs/adapters/next/app";
 import { ConvexClientProvider } from "@/components/convex-provider";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -27,6 +28,7 @@ export default function RootLayout({
         >
           Skip to main content
         </a>
+        <NuqsAdapter>
         <ThemeProvider
           attribute="class"
           defaultTheme="system"
@@ -63,6 +65,7 @@ export default function RootLayout({
           </div>
           </ConvexClientProvider>
         </ThemeProvider>
+        </NuqsAdapter>
       </body>
     </html>
   );

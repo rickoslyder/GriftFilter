@@ -3,9 +3,10 @@
 // Force dynamic rendering to avoid static generation issues with Convex
 export const dynamic = "force-dynamic";
 
-import { useState } from "react";
+import { Suspense } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
+import { useQueryState, parseAsStringEnum } from "nuqs";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import dynamicImport from "next/dynamic";
@@ -23,8 +24,11 @@ type AnalysisWithVideo = {
   video: Doc<"videos"> | null;
 };
 
-export default function LeaderboardPage() {
-  const [activeTab, setActiveTab] = useState<"grifters" | "substantive">("grifters");
+const tabParser = parseAsStringEnum(["grifters", "substantive"] as const).withDefault("grifters");
+
+function LeaderboardContent() {
+  // URL-synced tab state: /leaderboard?tab=substantive
+  const [activeTab, setActiveTab] = useQueryState("tab", tabParser);
 
   const topGrifters = useQuery(api.analyses.listTopGrifters, { limit: 20 });
   const mostSubstantive = useQuery(api.analyses.listMostSubstantive, { limit: 20 });
@@ -40,7 +44,7 @@ export default function LeaderboardPage() {
         </p>
       </div>
 
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "grifters" | "substantive")}>
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "grifters" | "substantive" | null)}>
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="grifters" className="gap-2">
             <span className="text-red-500">🚨</span> Top Grifters
@@ -115,6 +119,15 @@ export default function LeaderboardPage() {
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+// Wrap in Suspense for nuqs
+export default function LeaderboardPage() {
+  return (
+    <Suspense fallback={<LeaderboardSkeleton />}>
+      <LeaderboardContent />
+    </Suspense>
   );
 }
 
