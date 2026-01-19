@@ -9,6 +9,7 @@ import { api } from "@/convex/_generated/api";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { VideoCard } from "@/components/video-card";
+import { LeaderboardSkeleton } from "@/components/skeletons";
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 
@@ -52,9 +53,7 @@ export default function LeaderboardPage() {
           </div>
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-            </div>
+            <LeaderboardSkeleton />
           ) : topGrifters && topGrifters.length > 0 ? (
             <div className="space-y-4">
               {topGrifters.map((item: AnalysisWithVideo, index: number) => (
@@ -86,9 +85,7 @@ export default function LeaderboardPage() {
           </div>
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-            </div>
+            <LeaderboardSkeleton />
           ) : mostSubstantive && mostSubstantive.length > 0 ? (
             <div className="space-y-4">
               {mostSubstantive.map((item: AnalysisWithVideo, index: number) => (

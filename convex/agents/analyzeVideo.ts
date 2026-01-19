@@ -1,5 +1,6 @@
 "use node";
 // Main analysis orchestration - calls external worker service
+// Uses async webhook pattern to avoid Cloudflare timeouts
 
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
@@ -7,6 +8,9 @@ import { internal } from "../_generated/api";
 
 // Worker service URL
 const WORKER_URL = process.env.ANALYSIS_WORKER_URL || "https://griftfilter-worker.rbnk.uk";
+
+// Convex deployment URL for webhook callbacks
+const CONVEX_SITE_URL = process.env.CONVEX_SITE_URL || "https://agile-bass-829.convex.site";
 
 // Type definitions for analysis outputs (matching worker types)
 interface CriticOutput {
@@ -160,10 +164,15 @@ export const runAnalysis = internalAction({
         currentStep: "running_critic",
       });
 
-      // 2. Call external worker service
-      console.log(`[GriftFilter] Calling worker for: ${video.title}`);
+      // 2. Call external worker service with async webhook pattern
+      // This avoids Cloudflare's 100-second timeout by returning immediately
+      // Results will be delivered via webhook to our HTTP endpoint
+      console.log(`[GriftFilter] Calling worker (async) for: ${video.title}`);
 
-      const response = await fetch(`${WORKER_URL}/analyze`, {
+      const webhookUrl = `${CONVEX_SITE_URL}/webhook/analysis-complete`;
+      console.log(`[GriftFilter] Webhook URL: ${webhookUrl}`);
+
+      const response = await fetch(`${WORKER_URL}/analyze-async`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -173,6 +182,7 @@ export const runAnalysis = internalAction({
           title: video.title || "Unknown Title",
           transcript,
           skipVerifier,
+          webhookUrl,
         }),
       });
 
@@ -181,87 +191,29 @@ export const runAnalysis = internalAction({
         throw new Error(`Worker request failed: ${response.status} - ${errorText}`);
       }
 
-      const result: WorkerResponse = await response.json();
+      const result = await response.json();
 
-      if (!result.success || !result.criticOutput) {
-        throw new Error(result.error || "Worker returned unsuccessful response");
+      if (!result.accepted) {
+        throw new Error(result.error || "Worker did not accept the job");
       }
 
-      const { criticOutput, extractorOutput, verifierOutput, finalDeceptionScore, finalSubstanceScore } = result;
+      console.log(`[GriftFilter] Worker accepted job for: ${video.title}`);
+      console.log(`[GriftFilter] Results will be delivered via webhook`);
 
-      // 3. Update job status
-      await ctx.runMutation(internal.analysisJobs.updateStatus, {
-        videoId,
-        currentStep: "indexing_nuggets",
-      });
-
-      // 4. Store analysis results
-      const analysisId = await ctx.runMutation(internal.analyses.createAnalysis, {
-        videoId,
-        overallTake: criticOutput.overall_take,
-        misleadingPoints: JSON.stringify(criticOutput.misleading_points),
-        validNuggetsRaw: JSON.stringify(criticOutput.valid_nuggets),
-        hardPartsSkipped: JSON.stringify(criticOutput.hard_parts_skipped),
-        deceptionScore: finalDeceptionScore ?? criticOutput.deception_score,
-        substanceScore: finalSubstanceScore ?? criticOutput.substance_score,
-        marketingRatio: criticOutput.marketing_to_instruction_ratio,
-        actionPlaybook: extractorOutput ? JSON.stringify(extractorOutput.action_playbook) : undefined,
-        checklists: extractorOutput ? JSON.stringify(extractorOutput.checklists) : undefined,
-        templates: extractorOutput ? JSON.stringify(extractorOutput.templates) : undefined,
-        whatToIgnore: extractorOutput ? JSON.stringify(extractorOutput.what_to_ignore) : undefined,
-        verifierCorrections: verifierOutput
-          ? JSON.stringify({
-              critic_corrections: verifierOutput.critic_corrections,
-              extractor_corrections: verifierOutput.extractor_corrections,
-              missed_context: verifierOutput.missed_context,
-            })
-          : undefined,
-        fairTake: verifierOutput?.fair_take,
-      });
-
-      // 5. Create nugget records for vector indexing
-      if (criticOutput.valid_nuggets.length > 0) {
-        await ctx.runMutation(internal.nuggets.createNuggetsFromAnalysis, {
-          videoId,
-          analysisId,
-          nuggets: criticOutput.valid_nuggets,
-          extractorOutput: extractorOutput
-            ? {
-                tools: extractorOutput.tools_mentioned,
-                principles: extractorOutput.key_principles,
-              }
-            : undefined,
-        });
-      }
-
-      // 6. Update job as completed
-      await ctx.runMutation(internal.analysisJobs.updateStatus, {
-        videoId,
-        status: "completed",
-      });
-
-      // 7. Update video status
-      await ctx.runMutation(internal.videos.updateVideoStatus, {
-        videoId,
-        status: "completed",
-        analyzedAt: Date.now(),
-      });
-
-      console.log(`[GriftFilter] Analysis complete for: ${video.title}`);
-      console.log(`[GriftFilter] Deception: ${finalDeceptionScore}, Substance: ${finalSubstanceScore}`);
-
-      return { success: true, analysisId };
+      // The actual completion will happen via webhook
+      // Return success indicating the job was accepted by the worker
+      return { success: true };
     } catch (error) {
-      console.error(`[GriftFilter] Analysis failed:`, error);
+      console.error(`[GriftFilter] Failed to submit analysis job:`, error);
 
-      // Update job as failed
+      // Only mark as failed if we couldn't even submit to the worker
+      // If the worker accepted the job, the webhook will handle success/failure
       await ctx.runMutation(internal.analysisJobs.updateStatus, {
         videoId,
         status: "failed",
         lastError: error instanceof Error ? error.message : "Unknown error",
       });
 
-      // Update video status
       await ctx.runMutation(internal.videos.updateVideoStatus, {
         videoId,
         status: "failed",

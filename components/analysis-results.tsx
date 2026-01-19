@@ -2,8 +2,10 @@
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Progress } from "@/components/ui/progress";
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
 import { Doc } from "@/convex/_generated/dataModel";
+import { AlertTriangle, Lightbulb, ListChecks, SkipForward } from "lucide-react";
 
 interface AnalysisResultsProps {
   video: Doc<"videos">;
@@ -81,12 +83,23 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
         <Card className={cn("border-2", getScoreBgColor(deceptionScore, "deception"))}>
           <CardHeader className="pb-2">
             <CardDescription>Deception Score</CardDescription>
-            <CardTitle className={cn("text-4xl", getScoreColor(deceptionScore, "deception"))}>
-              {deceptionScore}
-              <span className="text-lg text-muted-foreground">/100</span>
-            </CardTitle>
+            <div className="flex items-end gap-2">
+              <CardTitle className={cn("text-4xl", getScoreColor(deceptionScore, "deception"))}>
+                {deceptionScore}
+              </CardTitle>
+              <span className="mb-1 text-lg text-muted-foreground">/100</span>
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
+            <Progress
+              value={deceptionScore}
+              className="h-2"
+              indicatorClassName={cn(
+                deceptionScore >= 70 ? "bg-red-500" :
+                deceptionScore >= 40 ? "bg-orange-500" :
+                "bg-green-500"
+              )}
+            />
             <p className="text-sm text-muted-foreground">
               {deceptionScore >= 70
                 ? "High grift detected. Major claims are exaggerated or misleading."
@@ -100,12 +113,23 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
         <Card className={cn("border-2", getScoreBgColor(substanceScore, "substance"))}>
           <CardHeader className="pb-2">
             <CardDescription>Substance Score</CardDescription>
-            <CardTitle className={cn("text-4xl", getScoreColor(substanceScore, "substance"))}>
-              {substanceScore}
-              <span className="text-lg text-muted-foreground">/100</span>
-            </CardTitle>
+            <div className="flex items-end gap-2">
+              <CardTitle className={cn("text-4xl", getScoreColor(substanceScore, "substance"))}>
+                {substanceScore}
+              </CardTitle>
+              <span className="mb-1 text-lg text-muted-foreground">/100</span>
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
+            <Progress
+              value={substanceScore}
+              className="h-2"
+              indicatorClassName={cn(
+                substanceScore >= 70 ? "bg-green-500" :
+                substanceScore >= 40 ? "bg-yellow-500" :
+                "bg-red-500"
+              )}
+            />
             <p className="text-sm text-muted-foreground">
               {substanceScore >= 70
                 ? "Genuinely valuable content. Multiple actionable insights."
@@ -138,17 +162,29 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
       {/* Detailed Analysis */}
       <Tabs defaultValue="misleading" className="w-full">
         <TabsList className="grid w-full grid-cols-4">
-          <TabsTrigger value="misleading">
-            Misleading ({misleadingPoints.length})
+          <TabsTrigger value="misleading" className="gap-1.5 text-xs sm:text-sm">
+            <AlertTriangle className="h-4 w-4 hidden sm:inline" />
+            <span className="hidden sm:inline">Misleading</span>
+            <span className="sm:hidden">🚨</span>
+            <span className="tabular-nums">({misleadingPoints.length})</span>
           </TabsTrigger>
-          <TabsTrigger value="nuggets">
-            Nuggets ({validNuggets.length})
+          <TabsTrigger value="nuggets" className="gap-1.5 text-xs sm:text-sm">
+            <Lightbulb className="h-4 w-4 hidden sm:inline" />
+            <span className="hidden sm:inline">Nuggets</span>
+            <span className="sm:hidden">💡</span>
+            <span className="tabular-nums">({validNuggets.length})</span>
           </TabsTrigger>
-          <TabsTrigger value="playbook">
-            Playbook ({actionPlaybook.length})
+          <TabsTrigger value="playbook" className="gap-1.5 text-xs sm:text-sm">
+            <ListChecks className="h-4 w-4 hidden sm:inline" />
+            <span className="hidden sm:inline">Playbook</span>
+            <span className="sm:hidden">📋</span>
+            <span className="tabular-nums">({actionPlaybook.length})</span>
           </TabsTrigger>
-          <TabsTrigger value="skipped">
-            Skipped ({hardPartsSkipped.length})
+          <TabsTrigger value="skipped" className="gap-1.5 text-xs sm:text-sm">
+            <SkipForward className="h-4 w-4 hidden sm:inline" />
+            <span className="hidden sm:inline">Skipped</span>
+            <span className="sm:hidden">⏭️</span>
+            <span className="tabular-nums">({hardPartsSkipped.length})</span>
           </TabsTrigger>
         </TabsList>
 

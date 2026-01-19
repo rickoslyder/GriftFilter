@@ -10,28 +10,79 @@ import { Id } from "@/convex/_generated/dataModel";
 import { AnalysisProgress } from "@/components/analysis-progress";
 import { AnalysisResults } from "@/components/analysis-results";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { formatDuration, formatNumber } from "@/lib/utils";
+import { ArrowLeft, Share2, Check } from "lucide-react";
+import { useState } from "react";
+import { VideoDetailSkeleton } from "@/components/skeletons";
 
 export default function VideoPage() {
   const params = useParams();
   const videoId = params.id as Id<"videos">;
+  const [copied, setCopied] = useState(false);
 
   const video = useQuery(api.videos.getVideo, { videoId });
   const analysis = useQuery(api.analyses.getAnalysisByVideo, { videoId });
   const job = useQuery(api.analysisJobs.getJobByVideo, { videoId });
 
+  const handleShare = async () => {
+    const url = window.location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback for browsers that don't support clipboard API
+      const input = document.createElement("input");
+      input.value = url;
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand("copy");
+      document.body.removeChild(input);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
   if (!video) {
     return (
       <div className="container py-10">
-        <div className="flex items-center justify-center">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-        </div>
+        <VideoDetailSkeleton />
       </div>
     );
   }
 
   return (
     <div className="container py-10">
+      {/* Navigation Bar */}
+      <div className="mb-6 flex items-center justify-between">
+        <a
+          href="/"
+          className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Home
+        </a>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleShare}
+          className="gap-2"
+        >
+          {copied ? (
+            <>
+              <Check className="h-4 w-4 text-green-500" />
+              Copied!
+            </>
+          ) : (
+            <>
+              <Share2 className="h-4 w-4" />
+              Share
+            </>
+          )}
+        </Button>
+      </div>
+
       <div className="grid gap-8 lg:grid-cols-3">
         {/* Video Info */}
         <div className="lg:col-span-1">

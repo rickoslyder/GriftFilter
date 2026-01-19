@@ -1,0 +1,147 @@
+import { httpRouter } from "convex/server";
+import { httpAction } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { Id } from "./_generated/dataModel";
+
+const http = httpRouter();
+
+// Webhook endpoint for receiving analysis results from the worker
+http.route({
+  path: "/webhook/analysis-complete",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    try {
+      const body = await request.json();
+
+      // Validate the request has required fields
+      const { videoId, success, error, criticOutput, extractorOutput, verifierOutput, finalDeceptionScore, finalSubstanceScore } = body;
+
+      if (!videoId) {
+        return new Response(JSON.stringify({ error: "Missing videoId" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      // Verify video exists
+      const video = await ctx.runQuery(internal.videos.getVideoInternal, {
+        videoId: videoId as Id<"videos">
+      });
+
+      if (!video) {
+        return new Response(JSON.stringify({ error: "Video not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      // Handle failure
+      if (!success || !criticOutput) {
+        console.error(`[Webhook] Analysis failed for ${videoId}: ${error}`);
+
+        await ctx.runMutation(internal.analysisJobs.updateStatus, {
+          videoId: videoId as Id<"videos">,
+          status: "failed",
+          lastError: error || "Analysis failed",
+        });
+
+        await ctx.runMutation(internal.videos.updateVideoStatus, {
+          videoId: videoId as Id<"videos">,
+          status: "failed",
+          errorMessage: error || "Analysis failed",
+        });
+
+        return new Response(JSON.stringify({ received: true, success: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      console.log(`[Webhook] Received successful analysis for ${videoId}`);
+      console.log(`[Webhook] Scores - Deception: ${finalDeceptionScore}, Substance: ${finalSubstanceScore}`);
+
+      // Update job status
+      await ctx.runMutation(internal.analysisJobs.updateStatus, {
+        videoId: videoId as Id<"videos">,
+        currentStep: "indexing_nuggets",
+      });
+
+      // Store analysis results
+      const analysisId = await ctx.runMutation(internal.analyses.createAnalysis, {
+        videoId: videoId as Id<"videos">,
+        overallTake: criticOutput.overall_take,
+        misleadingPoints: JSON.stringify(criticOutput.misleading_points),
+        validNuggetsRaw: JSON.stringify(criticOutput.valid_nuggets),
+        hardPartsSkipped: JSON.stringify(criticOutput.hard_parts_skipped || []),
+        deceptionScore: finalDeceptionScore ?? criticOutput.deception_score,
+        substanceScore: finalSubstanceScore ?? criticOutput.substance_score,
+        marketingRatio: criticOutput.marketing_to_instruction_ratio,
+        actionPlaybook: extractorOutput ? JSON.stringify(extractorOutput.action_playbook) : undefined,
+        checklists: extractorOutput ? JSON.stringify(extractorOutput.checklists) : undefined,
+        templates: extractorOutput ? JSON.stringify(extractorOutput.templates) : undefined,
+        whatToIgnore: extractorOutput ? JSON.stringify(extractorOutput.what_to_ignore) : undefined,
+        verifierCorrections: verifierOutput
+          ? JSON.stringify({
+              critic_corrections: verifierOutput.critic_corrections,
+              extractor_corrections: verifierOutput.extractor_corrections,
+              missed_context: verifierOutput.missed_context,
+            })
+          : undefined,
+        fairTake: verifierOutput?.fair_take,
+      });
+
+      // Create nugget records for vector indexing
+      if (criticOutput.valid_nuggets?.length > 0) {
+        await ctx.runMutation(internal.nuggets.createNuggetsFromAnalysis, {
+          videoId: videoId as Id<"videos">,
+          analysisId,
+          nuggets: criticOutput.valid_nuggets,
+          extractorOutput: extractorOutput
+            ? {
+                tools: extractorOutput.tools_mentioned,
+                principles: extractorOutput.key_principles,
+              }
+            : undefined,
+        });
+      }
+
+      // Update job as completed
+      await ctx.runMutation(internal.analysisJobs.updateStatus, {
+        videoId: videoId as Id<"videos">,
+        status: "completed",
+      });
+
+      // Update video status
+      await ctx.runMutation(internal.videos.updateVideoStatus, {
+        videoId: videoId as Id<"videos">,
+        status: "completed",
+        analyzedAt: Date.now(),
+      });
+
+      // Update channel metrics if channel exists
+      const updatedVideo = await ctx.runQuery(internal.videos.getVideoInternal, {
+        videoId: videoId as Id<"videos">
+      });
+      if (updatedVideo?.channelId) {
+        await ctx.runMutation(internal.channels.updateChannelMetrics, {
+          channelId: updatedVideo.channelId,
+        });
+      }
+
+      console.log(`[Webhook] Analysis complete for: ${video.title}`);
+
+      return new Response(JSON.stringify({ received: true, success: true, analysisId }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch (error) {
+      console.error("[Webhook] Error processing analysis result:", error);
+      return new Response(JSON.stringify({ error: "Internal server error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+  }),
+});
+
+export default http;

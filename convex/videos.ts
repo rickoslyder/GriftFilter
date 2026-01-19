@@ -186,3 +186,49 @@ export const updateVideoMetadata = internalMutation({
     await ctx.db.patch(videoId, updates);
   },
 });
+
+// Reset video for re-analysis (testing only)
+export const resetForReanalysis = mutation({
+  args: {
+    videoId: v.id("videos"),
+  },
+  handler: async (ctx, args) => {
+    // Reset video status
+    await ctx.db.patch(args.videoId, {
+      status: "pending",
+      errorMessage: undefined,
+      analyzedAt: undefined,
+    });
+
+    // Find and reset the job
+    const job = await ctx.db
+      .query("analysisJobs")
+      .withIndex("by_video", (q) => q.eq("videoId", args.videoId))
+      .first();
+
+    if (job) {
+      await ctx.db.patch(job._id, {
+        status: "queued",
+        attempts: 0,
+        lastError: undefined,
+        currentStep: undefined,
+        startedAt: undefined,
+        completedAt: undefined,
+      });
+    }
+
+    // Delete existing analysis to get fresh results
+    const analysis = await ctx.db
+      .query("analyses")
+      .withIndex("by_video", (q) => q.eq("videoId", args.videoId))
+      .first();
+    if (analysis) {
+      await ctx.db.delete(analysis._id);
+    }
+
+    return { reset: true };
+  },
+});
+
+// Refetch metadata for a video (useful for fixing "Loading..." titles)
+// Note: This needs to be in transcripts.ts as an action since it uses fetch

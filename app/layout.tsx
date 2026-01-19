@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { ConvexClientProvider } from "@/components/convex-provider";
+import { ThemeProvider } from "@/components/theme-provider";
+import { ThemeToggle } from "@/components/theme-toggle";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -13,23 +15,31 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen bg-background font-sans antialiased">
-        <ConvexClientProvider>
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+        >
+          <ConvexClientProvider>
           <div className="relative flex min-h-screen flex-col">
             <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
               <div className="container flex h-14 items-center">
                 <a href="/" className="flex items-center space-x-2">
-                  <span className="text-xl font-bold">GriftFilter</span>
-                  <span className="text-xs text-muted-foreground">Beta</span>
+                  <span className="text-lg sm:text-xl font-bold">GriftFilter</span>
+                  <span className="hidden sm:inline text-xs text-muted-foreground">Beta</span>
                 </a>
-                <nav className="ml-auto flex items-center space-x-4 text-sm">
+                <nav className="ml-auto flex items-center space-x-2 sm:space-x-4 text-sm">
                   <a href="/" className="text-muted-foreground hover:text-foreground">
                     Analyze
                   </a>
                   <a href="/leaderboard" className="text-muted-foreground hover:text-foreground">
-                    Leaderboard
+                    <span className="hidden sm:inline">Leaderboard</span>
+                    <span className="sm:hidden">Board</span>
                   </a>
+                  <ThemeToggle />
                 </nav>
               </div>
             </header>
@@ -41,7 +51,8 @@ export default function RootLayout({
               </div>
             </footer>
           </div>
-        </ConvexClientProvider>
+          </ConvexClientProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

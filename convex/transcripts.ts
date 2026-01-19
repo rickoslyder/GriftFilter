@@ -26,6 +26,40 @@ interface VideoMetadata {
 }
 
 /**
+ * Fetch video metadata from noembed.com (simple, reliable, no auth)
+ * This is a fallback for when youtubei.js fails
+ */
+async function fetchMetadataFromNoembed(videoId: string): Promise<VideoMetadata> {
+  try {
+    const url = `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${videoId}`;
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      console.log(`[Metadata] noembed.com failed: ${response.status}`);
+      return {};
+    }
+
+    const data = await response.json();
+
+    if (data.error) {
+      console.log(`[Metadata] noembed.com error: ${data.error}`);
+      return {};
+    }
+
+    console.log(`[Metadata] noembed.com: Got title "${data.title}"`);
+
+    return {
+      title: data.title,
+      channelName: data.author_name,
+      thumbnailUrl: data.thumbnail_url,
+    };
+  } catch (error) {
+    console.log(`[Metadata] noembed.com failed:`, error instanceof Error ? error.message : "Unknown error");
+    return {};
+  }
+}
+
+/**
  * Method 1: youtube-transcript-plus (primary)
  * Most reliable as of Jan 2026
  */
@@ -234,6 +268,18 @@ export const fetchTranscript = action({
         metadata = youtubeResult.metadata;
       }
 
+      // Fallback: If we still don't have a title, try noembed.com
+      if (!metadata.title) {
+        console.log(`[Transcript] Trying noembed.com for metadata fallback...`);
+        const noembedMetadata = await fetchMetadataFromNoembed(ytVideoId);
+        metadata = {
+          ...metadata,
+          title: noembedMetadata.title || metadata.title,
+          channelName: noembedMetadata.channelName || metadata.channelName,
+          thumbnailUrl: noembedMetadata.thumbnailUrl || metadata.thumbnailUrl,
+        };
+      }
+
       // Validate transcript
       if (!transcriptResult || !transcriptResult.text || transcriptResult.text.trim().length < 50) {
         throw new Error(
@@ -294,5 +340,59 @@ export const fetchTranscript = action({
         error: error instanceof Error ? error.message : "Unknown error",
       };
     }
+  },
+});
+
+/**
+ * Refetch metadata for a video (useful for fixing "Loading..." titles)
+ */
+export const refetchMetadata = action({
+  args: {
+    videoId: v.id("videos"),
+  },
+  handler: async (ctx, args): Promise<{ skipped?: boolean; updated?: boolean; title: string }> => {
+    const video = await ctx.runQuery(internal.videos.getVideoInternal, {
+      videoId: args.videoId,
+    });
+
+    if (!video) {
+      throw new Error("Video not found");
+    }
+
+    // If title is already good, skip
+    if (video.title && video.title !== "Loading..." && video.title !== "Unknown Title") {
+      return { skipped: true, title: video.title };
+    }
+
+    // Try to fetch from noembed.com
+    let metadata = await fetchMetadataFromNoembed(video.ytVideoId);
+
+    if (!metadata.title) {
+      // Try youtubei.js as fallback
+      const youtubeResult = await fetchWithYoutubei(video.ytVideoId);
+      if (youtubeResult.metadata.title) {
+        metadata = {
+          ...metadata,
+          title: youtubeResult.metadata.title,
+          channelName: youtubeResult.metadata.channelName,
+          thumbnailUrl: youtubeResult.metadata.thumbnailUrl,
+        };
+      }
+    }
+
+    if (!metadata.title) {
+      throw new Error("Could not fetch metadata from any source");
+    }
+
+    // Update video with new metadata
+    await ctx.runMutation(internal.videos.updateVideoMetadata, {
+      videoId: args.videoId,
+      title: metadata.title,
+      channelName: metadata.channelName,
+      thumbnailUrl: metadata.thumbnailUrl,
+      hasTimestamps: video.hasTimestamps,
+    });
+
+    return { updated: true, title: metadata.title };
   },
 });

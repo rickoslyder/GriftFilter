@@ -3,23 +3,39 @@
 // Force dynamic rendering to avoid static generation issues with Convex
 export const dynamic = "force-dynamic";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { VideoCard } from "@/components/video-card";
+import { HomePageSkeleton } from "@/components/skeletons";
 import { extractYouTubeId } from "@/lib/utils";
+import { Search, X } from "lucide-react";
 import type { Doc } from "@/convex/_generated/dataModel";
 
 export default function HomePage() {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const submitVideo = useMutation(api.videos.submitVideo);
-  const recentVideos = useQuery(api.videos.listRecentVideos, { limit: 10 });
+  const recentVideos = useQuery(api.videos.listRecentVideos, { limit: 20 });
+
+  // Filter videos based on search query
+  const filteredVideos = useMemo(() => {
+    if (!recentVideos || !searchQuery.trim()) {
+      return recentVideos;
+    }
+    const query = searchQuery.toLowerCase();
+    return recentVideos.filter((video) => {
+      const titleMatch = video.title?.toLowerCase().includes(query);
+      const channelMatch = video.channelName?.toLowerCase().includes(query);
+      return titleMatch || channelMatch;
+    });
+  }, [recentVideos, searchQuery]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,16 +99,46 @@ export default function HomePage() {
         </CardContent>
       </Card>
 
-      {recentVideos && recentVideos.length > 0 && (
-        <div className="mt-16">
-          <h2 className="mb-6 text-2xl font-semibold">Recently Analyzed</h2>
+      <div className="mt-16">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
+          <h2 className="text-2xl font-semibold">Recently Analyzed</h2>
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="text"
+              placeholder="Search videos..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9 pr-9"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery("")}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+        {recentVideos === undefined ? (
+          <HomePageSkeleton />
+        ) : filteredVideos && filteredVideos.length > 0 ? (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {recentVideos.map((video: Doc<"videos">) => (
+            {filteredVideos.map((video: Doc<"videos">) => (
               <VideoCard key={video._id} video={video} />
             ))}
           </div>
-        </div>
-      )}
+        ) : searchQuery ? (
+          <p className="text-center text-muted-foreground py-8">
+            No videos found matching "{searchQuery}"
+          </p>
+        ) : (
+          <p className="text-center text-muted-foreground py-8">
+            No videos analyzed yet. Submit a YouTube URL to get started!
+          </p>
+        )}
+      </div>
     </div>
   );
 }

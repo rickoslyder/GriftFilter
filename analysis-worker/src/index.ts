@@ -12,7 +12,7 @@ app.get("/health", (req, res) => {
   res.json({ status: "ok", service: "griftfilter-analysis-worker" });
 });
 
-// Analysis request schema
+// Analysis request schema (synchronous)
 const AnalysisRequestSchema = z.object({
   videoId: z.string(),
   title: z.string(),
@@ -20,7 +20,19 @@ const AnalysisRequestSchema = z.object({
   skipVerifier: z.boolean().optional().default(false),
 });
 
-// Main analysis endpoint
+// Async analysis request schema (with webhook callback)
+const AsyncAnalysisRequestSchema = z.object({
+  videoId: z.string(),
+  title: z.string(),
+  transcript: z.string().min(50),
+  skipVerifier: z.boolean().optional().default(false),
+  webhookUrl: z.string().url(),
+});
+
+// Track active jobs to prevent duplicates
+const activeJobs = new Set<string>();
+
+// Main analysis endpoint (synchronous - kept for backwards compatibility)
 app.post("/analyze", async (req, res) => {
   try {
     const parsed = AnalysisRequestSchema.safeParse(req.body);
@@ -57,6 +69,101 @@ app.post("/analyze", async (req, res) => {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",
     });
+  }
+});
+
+// Async analysis endpoint - returns immediately, calls webhook when done
+app.post("/analyze-async", async (req, res) => {
+  const parsed = AsyncAnalysisRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid request",
+      details: parsed.error.issues,
+    });
+  }
+
+  const { videoId, title, transcript, skipVerifier, webhookUrl } = parsed.data;
+
+  // Check if this job is already running
+  if (activeJobs.has(videoId)) {
+    console.log(`[Worker] Job already in progress for: ${videoId}`);
+    return res.json({
+      accepted: true,
+      message: "Job already in progress",
+      videoId,
+    });
+  }
+
+  // Mark job as active
+  activeJobs.add(videoId);
+
+  console.log(`[Worker] Accepted async analysis for: ${title}`);
+  console.log(`[Worker] Will callback to: ${webhookUrl}`);
+
+  // Return immediately
+  res.json({
+    accepted: true,
+    message: "Analysis started",
+    videoId,
+  });
+
+  // Process asynchronously
+  const startTime = Date.now();
+
+  try {
+    const result = await runAnalysisPipeline({
+      videoId,
+      title,
+      transcript,
+      skipVerifier,
+    });
+
+    const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+    console.log(`[Worker] Async analysis complete in ${duration}s`);
+
+    // Send results to webhook
+    const webhookPayload = {
+      videoId,
+      success: true,
+      ...result,
+    };
+
+    console.log(`[Worker] Sending results to webhook for: ${videoId}`);
+
+    const webhookResponse = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(webhookPayload),
+    });
+
+    if (!webhookResponse.ok) {
+      const errorText = await webhookResponse.text();
+      console.error(`[Worker] Webhook call failed: ${webhookResponse.status} - ${errorText}`);
+    } else {
+      console.log(`[Worker] Webhook call successful for: ${videoId}`);
+    }
+  } catch (error) {
+    const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+    console.error(`[Worker] Async analysis failed after ${duration}s:`, error);
+
+    // Send error to webhook
+    try {
+      await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          videoId,
+          success: false,
+          error: error instanceof Error ? error.message : "Unknown error",
+        }),
+      });
+    } catch (webhookError) {
+      console.error(`[Worker] Failed to send error to webhook:`, webhookError);
+    }
+  } finally {
+    // Remove from active jobs
+    activeJobs.delete(videoId);
   }
 });
 
