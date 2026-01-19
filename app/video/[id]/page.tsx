@@ -8,10 +8,10 @@ import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { AnalysisProgress } from "@/components/analysis-progress";
-import dynamic from "next/dynamic";
+import dynamicImport from "next/dynamic";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-const AnalysisResults = dynamic(
+const AnalysisResults = dynamicImport(
   () => import("@/components/analysis-results").then(mod => ({ default: mod.AnalysisResults })),
   {
     loading: () => <div className="animate-pulse bg-muted h-96 rounded-lg" />,
