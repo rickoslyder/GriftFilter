@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        .slide-container {
+            width: 1280px;
+            min-height: 720px;
+            background: #0F172A;
+            font-family: 'Inter', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+        }
+        .accent-line-top {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 6px;
+            background: linear-gradient(90deg, #F59E0B 0%, #F59E0B 30%, transparent 30%);
+        }
+        .accent-line-bottom {
+            position: absolute;
+            bottom: 0;
+            right: 0;
+            width: 100%;
+            height: 6px;
+            background: linear-gradient(90deg, transparent 70%, #F59E0B 70%, #F59E0B 100%);
+        }
+        .logo-container {
+            margin-bottom: 40px;
+        }
+        .logo-container img {
+            height: 120px;
+            width: auto;
+            object-fit: contain;
+        }
+        .main-title {
+            font-size: 72px;
+            font-weight: 700;
+            color: #FFFFFF;
+            letter-spacing: -2px;
+            margin-bottom: 24px;
+        }
+        .tagline {
+            font-size: 28px;
+            font-weight: 500;
+            color: #F59E0B;
+            max-width: 800px;
+            text-align: center;
+            line-height: 1.4;
+            margin-bottom: 60px;
+        }
+        .date-badge {
+            font-size: 16px;
+            font-weight: 600;
+            color: #0F172A;
+            background: #F59E0B;
+            padding: 10px 24px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+        }
+        .geometric-accent {
+            position: absolute;
+            width: 200px;
+            height: 200px;
+            border: 3px solid rgba(245, 158, 11, 0.2);
+            transform: rotate(45deg);
+        }
+        .accent-1 {
+            top: -100px;
+            right: 100px;
+        }
+        .accent-2 {
+            bottom: -100px;
+            left: 100px;
+        }
+    </style>
+</head>
+<body>
+    <div class="slide-container">
+        <div class="accent-line-top"></div>
+        <div class="accent-line-bottom"></div>
+        <div class="geometric-accent accent-1"></div>
+        <div class="geometric-accent accent-2"></div>
+        
+        <div class="logo-container">
+            <img src="/home/ubuntu/GriftFilter/marketing/assets/griftfilter_logo_primary.png" alt="GriftFilter Logo">
+        </div>
+        
+        <h1 class="main-title">GriftFilter</h1>
+        
+        <p class="tagline">The AI That Tells You Which YouTube Gurus Are Full of Shit</p>
+        
+        <div class="date-badge">Seed Round · January 2026</div>
+    </div>
+</body>
+</html>

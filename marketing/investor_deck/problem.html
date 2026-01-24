@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        .slide-container {
+            width: 1280px;
+            min-height: 720px;
+            background: #0F172A;
+            font-family: 'Inter', sans-serif;
+            display: grid;
+            grid-template-columns: 55% 45%;
+            position: relative;
+        }
+        .accent-line {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: #EF4444;
+        }
+        .content-left {
+            padding: 60px 50px 60px 60px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .section-label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #EF4444;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            margin-bottom: 16px;
+        }
+        .headline {
+            font-size: 42px;
+            font-weight: 700;
+            color: #FFFFFF;
+            line-height: 1.15;
+            margin-bottom: 40px;
+        }
+        .headline span {
+            color: #EF4444;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 24px;
+            margin-bottom: 40px;
+        }
+        .stat-item {
+            text-align: left;
+        }
+        .stat-number {
+            font-size: 36px;
+            font-weight: 700;
+            color: #F59E0B;
+            line-height: 1;
+            margin-bottom: 8px;
+        }
+        .stat-label {
+            font-size: 13px;
+            font-weight: 500;
+            color: #E2E8F0;
+            line-height: 1.4;
+        }
+        .quote-block {
+            border-left: 3px solid #F59E0B;
+            padding-left: 20px;
+        }
+        .quote-text {
+            font-size: 16px;
+            font-weight: 400;
+            font-style: italic;
+            color: #E2E8F0;
+            line-height: 1.6;
+        }
+        .content-right {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 40px 40px 40px 20px;
+        }
+        .image-container {
+            width: 480px;
+            height: 360px;
+            overflow: hidden;
+            border: 2px solid rgba(245, 158, 11, 0.3);
+        }
+        .image-container img {
+            width: 480px;
+            height: 360px;
+            object-fit: cover;
+        }
+        .image-caption {
+            font-size: 11px;
+            color: #94A3B8;
+            text-align: center;
+            margin-top: 12px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+    </style>
+</head>
+<body>
+    <div class="slide-container">
+        <div class="accent-line"></div>
+        
+        <div class="content-left">
+            <div class="section-label">The Problem</div>
+            <h1 class="headline">The Self-Improvement Industry Has a <span>Trust Problem</span></h1>
+            
+            <div class="stats-grid">
+                <div class="stat-item">
+                    <div class="stat-number">$13.4B</div>
+                    <div class="stat-label">U.S. self-improvement market size</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number">70%</div>
+                    <div class="stat-label">YouTube viewers use platform for education</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number">94%</div>
+                    <div class="stat-label">Millennials pursuing personal improvement</div>
+                </div>
+            </div>
+            
+            <div class="quote-block">
+                <p class="quote-text">"I've wasted hours on videos that promise everything and deliver nothing but a 20-minute sales pitch for a course I don't need."</p>
+            </div>
+        </div>
+        
+        <div class="content-right">
+            <div>
+                <div class="image-container">
+                    <img src="/home/ubuntu/GriftFilter/marketing/assets/video_frame_scene1.png" alt="Clickbait chaos">
+                </div>
+                <p class="image-caption">The noise consumers must navigate</p>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

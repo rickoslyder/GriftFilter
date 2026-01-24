@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        .slide-container {
+            width: 1280px;
+            min-height: 720px;
+            background: #0F172A;
+            font-family: 'Inter', sans-serif;
+            position: relative;
+        }
+        .accent-line {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: #F59E0B;
+        }
+        .header-section {
+            text-align: center;
+            padding: 50px 60px 24px; /* keep upper padding */
+        }
+        .section-label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #F59E0B;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            margin-bottom: 12px;
+        }
+        .headline {
+            font-size: 40px;
+            font-weight: 700;
+            color: #FFFFFF;
+            line-height: 1.15;
+        }
+        .image-section {
+            display: flex;
+            justify-content: center;
+            padding: 12px 60px 12px; /* reduced vertical padding to save height */
+        }
+        .image-container {
+            width: 900px;
+            height: 320px; /* reduced from 340px */
+            overflow: hidden;
+        }
+        .image-container img {
+            width: 900px;
+            height: 320px; /* match container */
+            object-fit: contain;
+        }
+        .details-section {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 60px;
+            padding: 0 80px 50px;
+        }
+        .persona-details {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .persona-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: #F59E0B;
+            margin-bottom: 4px;
+        }
+        .persona-title.strategist {
+            color: #60A5FA;
+        }
+        .detail-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .detail-icon {
+            width: 20px;
+            color: #94A3B8;
+            font-size: 12px;
+            padding-top: 3px;
+            flex-shrink: 0;
+        }
+        .detail-content {
+            flex: 1;
+        }
+        .detail-label {
+            font-size: 11px;
+            font-weight: 600;
+            color: #64748B;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .detail-value {
+            font-size: 14px;
+            font-weight: 500;
+            color: #E2E8F0;
+            line-height: 1.4;
+        }
+    </style>
+</head>
+<body>
+    <div class="slide-container">
+        <div class="accent-line"></div>
+        
+        <div class="header-section">
+            <div class="section-label">Target Market</div>
+            <h1 class="headline">Two High-Value Customer Segments</h1>
+        </div>
+        
+        <div class="image-section">
+            <div class="image-container">
+                <img src="/home/ubuntu/GriftFilter/marketing/assets/slide_personas.png" alt="Customer Personas">
+            </div>
+        </div>
+        
+        <div class="details-section">
+            <div class="persona-details">
+                <div class="persona-title">The Skeptical Achiever</div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-user"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Demographics</div>
+                        <div class="detail-value">Age 25-40, professionals & entrepreneurs</div>
+                    </div>
+                </div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-bullseye"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Value Proposition</div>
+                        <div class="detail-value">Personal productivity tool—learn smarter, not harder</div>
+                    </div>
+                </div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-hashtag"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Channels</div>
+                        <div class="detail-value">Reddit, X/Twitter, YouTube commentary</div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="persona-details">
+                <div class="persona-title strategist">The Content Strategist</div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-user"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Demographics</div>
+                        <div class="detail-value">Age 28-45, marketers & content creators</div>
+                    </div>
+                </div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-bullseye"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Value Proposition</div>
+                        <div class="detail-value">Competitive intelligence platform—benchmark quality</div>
+                    </div>
+                </div>
+                <div class="detail-row">
+                    <div class="detail-icon"><i class="fas fa-hashtag"></i></div>
+                    <div class="detail-content">
+                        <div class="detail-label">Channels</div>
+                        <div class="detail-value">LinkedIn, Product Hunt, industry newsletters</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

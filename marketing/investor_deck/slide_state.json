@@ -1,0 +1,96 @@
+{
+  "project_info": {
+    "title": "GriftFilter",
+    "created": 1769251159.4821866,
+    "last_updated": 1769251291.8261173,
+    "total_slides": 7
+  },
+  "slides": [
+    {
+      "id": "title",
+      "state": "edited",
+      "pageNum": 1
+    },
+    {
+      "id": "problem",
+      "state": "edited",
+      "pageNum": 2
+    },
+    {
+      "id": "solution",
+      "state": "edited",
+      "pageNum": 3
+    },
+    {
+      "id": "technology",
+      "state": "edited",
+      "pageNum": 4
+    },
+    {
+      "id": "market",
+      "state": "edited",
+      "pageNum": 5
+    },
+    {
+      "id": "business",
+      "state": "edited",
+      "pageNum": 6
+    },
+    {
+      "id": "ask",
+      "state": "edited",
+      "pageNum": 7
+    }
+  ],
+  "outline": [
+    {
+      "id": "title",
+      "title": "GriftFilter",
+      "summary": "Title slide with logo, tagline 'The AI That Tells You Which YouTube Gurus Are Full of Shit', and seed round date January 2026.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/griftfilter_logo_primary.png - Image 1 is a clean, professional logo presentation suitable for the title slide.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "problem",
+      "title": "The Problem",
+      "summary": "The self-improvement industry has a trust problem. $13.4B market, 70% YouTube viewers use for education, 94% Millennials pursuing improvement. Quote about wasted time on sales pitches.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/video_frame_scene1.png - Image 6 is a chaotic collage of clickbait thumbnails, perfectly illustrating the \"Trust Problem\" and \"Chaos & Noise\" mentioned in the slide content.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "solution",
+      "title": "The Solution",
+      "summary": "AI-powered content analysis. Paste URL, get Deception Score, Substance Score, One-Line Roast, and Extracted Playbooks. Product demo visual.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/griftfilter_hero_image.png - Image 5 is a product interface mockup showing analysis results on a laptop and phone, directly matching the visual requirement for the Solution slide.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "technology",
+      "title": "How It Works",
+      "summary": "Three-agent AI pipeline: Ruthless Critic (identifies deception), Pragmatic Extractor (creates playbooks), Fairness Verifier (ensures accuracy).",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/video_frame_scene3.png - Image 7 visually represents the filtering process, showing misinformation being discarded and valuable insights being extracted, which is a good metaphor for the three-agent AI pipeline.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "market",
+      "title": "Target Market",
+      "summary": "Two personas: The Skeptical Achiever (25-40, productivity tool) and The Content Strategist (28-45, competitive intelligence). Different channels for each.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/slide_personas.png - Image 10 clearly depicts the two persona cards, \"The Skeptical Achiever\" and \"The Content Strategist,\" matching the slide's content and visual requirement.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "business",
+      "title": "Business Model",
+      "summary": "Freemium SaaS: Free (5/mo), Pro ($15/mo), Teams ($49+/mo). Unit economics ~$0.70/analysis, 75%+ margins. Viral growth loop via shareable roasts.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/slide_business_model.png - Image 11 shows the pricing tiers and a \"Viral Growth Loop\" diagram (flywheel), which directly matches the content and visual requirement for the Business Model slide.",
+      "slide_template_key": ""
+    },
+    {
+      "id": "ask",
+      "title": "The Ask",
+      "summary": "Raising $1.5M seed. Use of funds: 40% engineering, 35% growth, 25% data. 18-month goals: 50K users, $500K ARR. Vision for trust layer in online education.",
+      "image_plan": "/home/ubuntu/GriftFilter/marketing/assets/video_frame_cta.png - Image 8 is a clean, professional closing slide with the logo, a tagline (\"Find the Gold. Ignore the Grift.\"), and a CTA, making it suitable for the final \"The Ask\" slide.",
+      "slide_template_key": ""
+    }
+  ]
+}

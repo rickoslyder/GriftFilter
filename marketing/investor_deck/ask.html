@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        .slide-container {
+            width: 1280px;
+            min-height: 720px;
+            background: #0F172A;
+            font-family: 'Inter', sans-serif;
+            display: grid;
+            grid-template-columns: 55% 45%;
+            position: relative;
+        }
+        .accent-line {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: linear-gradient(90deg, #F59E0B 0%, #F59E0B 60%, #0F172A 60%);
+        }
+        .content-left {
+            padding: 60px 40px 60px 60px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .section-label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #F59E0B;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            margin-bottom: 16px;
+        }
+        .headline {
+            font-size: 28px;
+            font-weight: 700;
+            color: #FFFFFF;
+            margin-bottom: 8px;
+        }
+        .amount {
+            font-size: 64px;
+            font-weight: 700;
+            color: #F59E0B;
+            line-height: 1;
+            margin-bottom: 36px;
+        }
+        .funds-section {
+            margin-bottom: 32px;
+        }
+        .funds-label {
+            font-size: 11px;
+            font-weight: 600;
+            color: #94A3B8;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            margin-bottom: 16px;
+        }
+        .funds-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 20px;
+        }
+        .fund-item {
+            text-align: left;
+        }
+        .fund-percent {
+            font-size: 28px;
+            font-weight: 700;
+            color: #FFFFFF;
+            line-height: 1;
+            margin-bottom: 6px;
+        }
+        .fund-label {
+            font-size: 13px;
+            font-weight: 500;
+            color: #E2E8F0;
+        }
+        .fund-desc {
+            font-size: 11px;
+            color: #94A3B8;
+            margin-top: 2px;
+        }
+        .milestones-section {
+            margin-bottom: 32px;
+        }
+        .milestones-label {
+            font-size: 11px;
+            font-weight: 600;
+            color: #94A3B8;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            margin-bottom: 16px;
+        }
+        .milestones-grid {
+            display: flex;
+            gap: 40px;
+        }
+        .milestone-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .milestone-icon {
+            width: 36px;
+            height: 36px;
+            background: rgba(245, 158, 11, 0.15);
+            color: #F59E0B;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+        }
+        .milestone-value {
+            font-size: 20px;
+            font-weight: 700;
+            color: #FFFFFF;
+        }
+        .milestone-desc {
+            font-size: 12px;
+            color: #94A3B8;
+        }
+        .vision-text {
+            font-size: 15px;
+            font-weight: 500;
+            font-style: italic;
+            color: #E2E8F0;
+            line-height: 1.6;
+            border-left: 3px solid #F59E0B;
+            padding-left: 20px;
+        }
+        .content-right {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 40px;
+        }
+        .image-container {
+            width: 480px;
+            height: 320px;
+            overflow: hidden;
+        }
+        .image-container img {
+            width: 480px;
+            height: 320px;
+            object-fit: contain;
+        }
+        .cta-text {
+            font-size: 24px;
+            font-weight: 700;
+            color: #FFFFFF;
+            margin-top: 32px;
+        }
+        .contact-info {
+            font-size: 14px;
+            color: #F59E0B;
+            margin-top: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="slide-container">
+        <div class="accent-line"></div>
+        
+        <div class="content-left">
+            <div class="section-label">The Ask</div>
+            <h2 class="headline">Seed Round</h2>
+            <div class="amount">$1.5M</div>
+            
+            <div class="funds-section">
+                <div class="funds-label">Use of Funds</div>
+                <div class="funds-grid">
+                    <div class="fund-item">
+                        <div class="fund-percent">40%</div>
+                        <div class="fund-label">Engineering</div>
+                        <div class="fund-desc">Browser extension, API</div>
+                    </div>
+                    <div class="fund-item">
+                        <div class="fund-percent">35%</div>
+                        <div class="fund-label">Growth</div>
+                        <div class="fund-desc">Marketing, community</div>
+                    </div>
+                    <div class="fund-item">
+                        <div class="fund-percent">25%</div>
+                        <div class="fund-label">Data</div>
+                        <div class="fund-desc">Scale infrastructure</div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="milestones-section">
+                <div class="milestones-label">18-Month Milestones</div>
+                <div class="milestones-grid">
+                    <div class="milestone-item">
+                        <div class="milestone-icon"><i class="fas fa-users"></i></div>
+                        <div>
+                            <div class="milestone-value">50K</div>
+                            <div class="milestone-desc">Active users</div>
+                        </div>
+                    </div>
+                    <div class="milestone-item">
+                        <div class="milestone-icon"><i class="fas fa-chart-line"></i></div>
+                        <div>
+                            <div class="milestone-value">$500K</div>
+                            <div class="milestone-desc">ARR</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <p class="vision-text">Building the trust layer for online education—where creators are accountable, learners are protected, and quality rises to the top.</p>
+        </div>
+        
+        <div class="content-right">
+            <div class="image-container">
+                <img src="/home/ubuntu/GriftFilter/marketing/assets/video_frame_cta.png" alt="GriftFilter - Find the Gold">
+            </div>
+            <div class="cta-text">Let's Talk.</div>
+            <div class="contact-info">griftfilter.com</div>
+        </div>
+    </div>
+</body>
+</html>
