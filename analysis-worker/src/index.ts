@@ -132,6 +132,7 @@ app.post("/analyze-async", async (req, res) => {
     console.log(`[Worker] Sending results to webhook for: ${videoId}`);
 
     const webhookSecret = process.env.WEBHOOK_SECRET;
+    console.log(`[Worker] WEBHOOK_SECRET length: ${webhookSecret?.length || 0}, starts with: ${webhookSecret?.substring(0, 8) || 'EMPTY'}`);
     if (!webhookSecret) {
       console.error("[Worker] WEBHOOK_SECRET not configured - webhook call will fail");
     }

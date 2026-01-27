@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
+import { TIER_LIMITS, type Tier } from "./users";
 
 // Extract YouTube video ID from various URL formats
 function extractYouTubeId(url: string): string | null {
@@ -18,11 +19,32 @@ function extractYouTubeId(url: string): string | null {
 export const submitVideo = mutation({
   args: {
     url: v.string(),
+    requestedBy: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
     const ytVideoId = extractYouTubeId(args.url);
     if (!ytVideoId) {
       throw new Error("Invalid YouTube URL");
+    }
+
+    // Check user tier limits (if user is specified)
+    let userTier: Tier = "free";
+    let priority: number = TIER_LIMITS.free.priority;
+
+    if (args.requestedBy) {
+      const user = await ctx.db.get(args.requestedBy);
+      if (user) {
+        userTier = user.tier;
+        priority = TIER_LIMITS[userTier].priority as number;
+
+        // Check monthly limit
+        const limits = TIER_LIMITS[userTier];
+        if (user.videosAnalyzedThisMonth >= limits.videosPerMonth) {
+          throw new Error(
+            `Monthly limit reached (${limits.videosPerMonth} videos). Upgrade your plan to analyze more videos.`
+          );
+        }
+      }
     }
 
     // Check if video already exists
@@ -44,7 +66,7 @@ export const submitVideo = mutation({
           videoId: existing._id,
           status: "queued",
           attempts: 0,
-          priority: 10,
+          priority,
           createdAt: Date.now(),
         });
         return { videoId: existing._id, alreadyExists: true, jobCreated: true };
@@ -55,6 +77,7 @@ export const submitVideo = mutation({
         await ctx.db.patch(existingJob._id, {
           status: "queued",
           attempts: 0,
+          priority,
           lastError: undefined,
           currentStep: undefined,
           startedAt: undefined,
@@ -79,15 +102,16 @@ export const submitVideo = mutation({
       hasTimestamps: false,
       status: "pending",
       isPublic: true, // Public by default per user preference
+      requestedBy: args.requestedBy,
       createdAt: Date.now(),
     });
 
-    // Create analysis job
+    // Create analysis job with tier-based priority
     await ctx.db.insert("analysisJobs", {
       videoId,
       status: "queued",
       attempts: 0,
-      priority: 10,
+      priority,
       createdAt: Date.now(),
     });
 

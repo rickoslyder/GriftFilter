@@ -81,6 +81,8 @@ You MUST output valid JSON with this exact structure:
 
   "deception_score": 0-100,
   "substance_score": 0-100,
+  "novelty_score": 0-100,
+  "rigor_score": 0-100,
   "marketing_to_instruction_ratio": 0.0-1.0,
 
   "one_line_roast": "A devastating one-liner suitable for Twitter"
@@ -106,6 +108,40 @@ Claims are realistic and properly caveated.
 
 **Deception Score 0-9:** Rare. Genuinely educational with minimal commercial motivation.
 Acknowledges limitations and failure modes.
+
+### Novelty Score (How original is the content?)
+
+**Novelty Score 90+:** Genuinely original insights, frameworks, or research not found elsewhere.
+Creator is sharing hard-won knowledge from direct experience.
+
+**Novelty Score 70-89:** Fresh takes on existing concepts. Adds meaningful new perspectives
+or combinations that aren't commonly discussed.
+
+**Novelty Score 50-69:** Standard advice with some personal spin. Could be found in other
+sources but presented reasonably well.
+
+**Novelty Score 30-49:** Mostly rehashed content. Common advice repeated without meaningful
+new insight or context.
+
+**Novelty Score 0-29:** Pure regurgitation. Nothing original—just repeating what every other
+creator in the space says.
+
+### Rigor Score (How well-sourced and evidence-based?)
+
+**Rigor Score 90+:** Claims backed by research, data, or verifiable personal results.
+Acknowledges limitations and uncertainty. Cites sources.
+
+**Rigor Score 70-89:** Good evidence for key claims. Some anecdotes but balanced with
+data or logical reasoning.
+
+**Rigor Score 50-69:** Mixed evidence. Some claims are supported, others are just asserted.
+Personal anecdotes dominate.
+
+**Rigor Score 30-49:** Mostly anecdotal. "Trust me, it works" without data. Survivorship
+bias not acknowledged.
+
+**Rigor Score 0-29:** Pure assertion. No evidence provided. Appeals to authority or
+social proof only.
 
 ## CRITICAL RULES
 

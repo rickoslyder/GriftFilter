@@ -206,11 +206,15 @@ With Max subscription (OAuth): **$0.00** ✨
 
 ## Roadmap
 
-- [ ] MVP: Single video analysis
-- [ ] Channel-level aggregation
-- [ ] Leaderboard: Top grifters / Most substantive
-- [ ] Nugget semantic search
-- [ ] Export: Markdown, Anki, JSON
+- [x] MVP: Single video analysis
+- [x] Channel-level aggregation (with trends & themes)
+- [x] Leaderboard: Top grifters / Most substantive
+- [x] Nugget semantic search
+- [x] Export: Markdown, Anki, JSON
+- [x] User tier system & rate limiting
+- [x] Channel bulk analysis
+- [x] Cost & token tracking
+- [x] Novelty & rigor scores
 - [ ] Browser extension
 - [ ] Public API
 

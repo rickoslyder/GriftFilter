@@ -33,7 +33,22 @@ http.route({
       const body = await request.json();
 
       // Validate the request has required fields
-      const { videoId, success, error, criticOutput, extractorOutput, verifierOutput, finalDeceptionScore, finalSubstanceScore } = body;
+      const {
+        videoId,
+        success,
+        error,
+        criticOutput,
+        extractorOutput,
+        verifierOutput,
+        finalDeceptionScore,
+        finalSubstanceScore,
+        finalNoveltyScore,
+        finalRigorScore,
+        // Cost & token tracking
+        modelsUsed,
+        totalTokensUsed,
+        totalCost,
+      } = body;
 
       if (!videoId) {
         return new Response(JSON.stringify({ error: "Missing videoId" }), {
@@ -89,6 +104,8 @@ http.route({
           hardPartsSkipped: JSON.stringify(criticOutput.hard_parts_skipped || []),
           deceptionScore: finalDeceptionScore ?? criticOutput.deception_score,
           substanceScore: finalSubstanceScore ?? criticOutput.substance_score,
+          noveltyScore: finalNoveltyScore ?? criticOutput.novelty_score,
+          rigorScore: finalRigorScore ?? criticOutput.rigor_score,
           marketingRatio: criticOutput.marketing_to_instruction_ratio,
           actionPlaybook: extractorOutput ? JSON.stringify(extractorOutput.action_playbook) : undefined,
           checklists: extractorOutput ? JSON.stringify(extractorOutput.checklists) : undefined,
@@ -102,6 +119,10 @@ http.route({
               })
             : undefined,
           fairTake: verifierOutput?.fair_take,
+          // Cost & token tracking
+          modelsUsed: modelsUsed ? JSON.stringify(modelsUsed) : undefined,
+          totalTokensUsed,
+          totalCost,
         }),
         ctx.runMutation(internal.analysisJobs.updateStatus, {
           videoId: videoId as Id<"videos">,
@@ -124,17 +145,54 @@ http.route({
 
       // Add nugget creation to second batch if applicable
       if (criticOutput.valid_nuggets?.length > 0) {
+        // Sanitize nuggets: convert null to undefined for optional fields
+        // and ensure all required fields have valid values
+        const sanitizedNuggets = criticOutput.valid_nuggets.map((nugget: {
+          insight?: string;
+          quote?: string;
+          timestamp?: string | null;
+          conditions_when_true?: string;
+          confidence?: number;
+        }) => ({
+          insight: nugget.insight || "",
+          quote: nugget.quote || "",
+          timestamp: nugget.timestamp ?? undefined, // Convert null to undefined
+          conditions_when_true: nugget.conditions_when_true || "Context not specified",
+          confidence: typeof nugget.confidence === "number" ? nugget.confidence : 0.5,
+        }));
+
+        // Sanitize extractor output if present
+        const sanitizedExtractorOutput = extractorOutput
+          ? {
+              tools: (extractorOutput.tools_mentioned || []).map((t: {
+                tool?: string;
+                purpose?: string;
+                alternatives?: string[];
+                pricing?: string;
+              }) => ({
+                tool: t.tool || "",
+                purpose: t.purpose || "",
+                alternatives: t.alternatives || [],
+                pricing: t.pricing || "Unknown",
+              })),
+              principles: (extractorOutput.key_principles || []).map((p: {
+                principle?: string;
+                explanation?: string;
+                application?: string;
+              }) => ({
+                principle: p.principle || "",
+                explanation: p.explanation || "",
+                application: p.application || "",
+              })),
+            }
+          : undefined;
+
         secondBatchPromises.push(
           ctx.runMutation(internal.nuggets.createNuggetsFromAnalysis, {
             videoId: videoId as Id<"videos">,
             analysisId,
-            nuggets: criticOutput.valid_nuggets,
-            extractorOutput: extractorOutput
-              ? {
-                  tools: extractorOutput.tools_mentioned,
-                  principles: extractorOutput.key_principles,
-                }
-              : undefined,
+            nuggets: sanitizedNuggets,
+            extractorOutput: sanitizedExtractorOutput,
           })
         );
       }
@@ -158,8 +216,16 @@ http.route({
         headers: { "Content-Type": "application/json" },
       });
     } catch (error) {
-      console.error("[Webhook] Error processing analysis result:", error);
-      return new Response(JSON.stringify({ error: "Internal server error" }), {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      console.error("[Webhook] Error processing analysis result:", errorMessage);
+      if (errorStack) {
+        console.error("[Webhook] Stack trace:", errorStack);
+      }
+      return new Response(JSON.stringify({
+        error: "Internal server error",
+        details: errorMessage,
+      }), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });

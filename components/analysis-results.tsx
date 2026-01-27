@@ -6,9 +6,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
 import { Doc } from "@/convex/_generated/dataModel";
-import { AlertTriangle, Lightbulb, ListChecks, SkipForward } from "lucide-react";
+import { AlertTriangle, Lightbulb, ListChecks, SkipForward, ShieldCheck, Coins, Download, FileJson, FileText, GraduationCap } from "lucide-react";
+import { formatCost, formatTokens } from "@/lib/pricing";
+import { Button } from "@/components/ui/button";
+import { exportToMarkdown, exportToJson, exportToAnki } from "@/lib/export";
 
-const sectionParser = parseAsStringEnum(["misleading", "nuggets", "playbook", "skipped"] as const).withDefault("misleading");
+const sectionParser = parseAsStringEnum(["misleading", "nuggets", "playbook", "skipped", "fairness"] as const).withDefault("misleading");
 
 interface AnalysisResultsProps {
   video: Doc<"videos">;
@@ -49,6 +52,31 @@ interface Checklist {
   items: string[];
 }
 
+interface CriticCorrection {
+  original_claim: string;
+  issue: string;
+  correction: string;
+  severity: "minor" | "moderate" | "major";
+}
+
+interface ExtractorCorrection {
+  original_item: string;
+  issue: string;
+  correction: string;
+}
+
+interface MissedContext {
+  context: string;
+  impact: string;
+  source: string;
+}
+
+interface VerifierCorrections {
+  critic_corrections?: CriticCorrection[];
+  extractor_corrections?: ExtractorCorrection[];
+  missed_context?: MissedContext[];
+}
+
 // CRITICAL FIX: Safe JSON parsing with error handling
 function safeJsonParse<T>(json: string | undefined, fallback: T): T {
   if (!json) return fallback;
@@ -66,6 +94,32 @@ function validateScore(score: number | undefined): number {
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
+// Download export file
+function downloadExport(format: "markdown" | "json" | "anki", content: string, title: string): void {
+  const extensions = { markdown: "md", json: "json", anki: "txt" };
+  const mimeTypes = { markdown: "text/markdown", json: "application/json", anki: "text/plain" };
+
+  const blob = new Blob([content], { type: mimeTypes[format] });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `griftfilter-${slugify(title)}.${extensions[format]}`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// Convert title to safe filename
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 50);
+}
+
 export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
   // URL-synced section tab: /video/[id]?section=playbook
   const [activeSection, setActiveSection] = useQueryState("section", sectionParser);
@@ -77,6 +131,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
   const actionPlaybook = safeJsonParse<PlaybookStep[]>(analysis.actionPlaybook, []);
   const checklists = safeJsonParse<Checklist[]>(analysis.checklists, []);
   const whatToIgnore = safeJsonParse<string[]>(analysis.whatToIgnore, []);
+  const verifierCorrections = safeJsonParse<VerifierCorrections>(analysis.verifierCorrections, {});
 
   // Validate scores
   const deceptionScore = validateScore(analysis.deceptionScore);
@@ -147,6 +202,116 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
         </Card>
       </div>
 
+      {/* Secondary Scores (Novelty & Rigor) - only shown if available */}
+      {(analysis.noveltyScore !== undefined || analysis.rigorScore !== undefined) && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {analysis.noveltyScore !== undefined && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Novelty Score</CardDescription>
+                <div className="flex items-end gap-2">
+                  <CardTitle className={cn("text-3xl", getScoreColor(analysis.noveltyScore, "substance"))}>
+                    {analysis.noveltyScore}
+                  </CardTitle>
+                  <span className="mb-1 text-muted-foreground">/100</span>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <p className="text-xs text-muted-foreground">
+                  {analysis.noveltyScore >= 70
+                    ? "Original insights not commonly found elsewhere"
+                    : analysis.noveltyScore >= 40
+                      ? "Standard advice with some personal spin"
+                      : "Mostly rehashed content from other sources"}
+                </p>
+              </CardContent>
+            </Card>
+          )}
+          {analysis.rigorScore !== undefined && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Rigor Score</CardDescription>
+                <div className="flex items-end gap-2">
+                  <CardTitle className={cn("text-3xl", getScoreColor(analysis.rigorScore, "substance"))}>
+                    {analysis.rigorScore}
+                  </CardTitle>
+                  <span className="mb-1 text-muted-foreground">/100</span>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <p className="text-xs text-muted-foreground">
+                  {analysis.rigorScore >= 70
+                    ? "Claims well-supported by evidence and data"
+                    : analysis.rigorScore >= 40
+                      ? "Mix of evidence and anecdotes"
+                      : "Mostly assertions without supporting evidence"}
+                </p>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* Stats and Export Row */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        {/* Cost & Token Stats (optional, only if data available) */}
+        {(analysis.totalTokensUsed || analysis.totalCost) && (
+          <div className="flex items-center gap-4 text-sm text-muted-foreground">
+            <Coins className="h-4 w-4" aria-hidden="true" />
+            {analysis.totalCost !== undefined && analysis.totalCost !== null && (
+              <span>Cost: {formatCost(analysis.totalCost)}</span>
+            )}
+            {analysis.totalTokensUsed !== undefined && analysis.totalTokensUsed !== null && (
+              <span>Tokens: {formatTokens(analysis.totalTokensUsed)}</span>
+            )}
+            {analysis.modelsUsed && (
+              <span className="hidden sm:inline">
+                Models: {(() => {
+                  try {
+                    const models = JSON.parse(analysis.modelsUsed);
+                    return Array.isArray(models) ? models.join(", ") : analysis.modelsUsed;
+                  } catch {
+                    return analysis.modelsUsed;
+                  }
+                })()}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Export Buttons */}
+        <div className="flex items-center gap-2 ml-auto">
+          <span className="text-xs text-muted-foreground hidden sm:inline">Export:</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => downloadExport("markdown", exportToMarkdown({ video, analysis }), video.title)}
+            title="Export as Markdown"
+          >
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline ml-1">.md</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => downloadExport("json", exportToJson({ video, analysis }), video.title)}
+            title="Export as JSON"
+          >
+            <FileJson className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline ml-1">.json</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => downloadExport("anki", exportToAnki({ video, analysis }), video.title)}
+            title="Export for Anki (flashcards)"
+          >
+            <GraduationCap className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline ml-1">Anki</span>
+          </Button>
+        </div>
+      </div>
+
       {/* Overall Take */}
       <Card>
         <CardHeader>
@@ -167,7 +332,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
 
       {/* Detailed Analysis */}
       <Tabs value={activeSection} onValueChange={(v) => setActiveSection(v as typeof activeSection)} className="w-full">
-        <TabsList className="grid w-full grid-cols-4">
+        <TabsList className="grid w-full grid-cols-5">
           <TabsTrigger value="misleading" className="gap-1.5 text-xs sm:text-sm">
             <AlertTriangle aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
             <span className="hidden sm:inline">Misleading</span>
@@ -191,6 +356,11 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             <span className="hidden sm:inline">Skipped</span>
             <span className="sm:hidden">⏭️</span>
             <span className="tabular-nums">({hardPartsSkipped.length})</span>
+          </TabsTrigger>
+          <TabsTrigger value="fairness" className="gap-1.5 text-xs sm:text-sm">
+            <ShieldCheck aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
+            <span className="hidden sm:inline">Fairness</span>
+            <span className="sm:hidden">✓</span>
           </TabsTrigger>
         </TabsList>
 
@@ -434,6 +604,125 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                     </li>
                   ))}
                 </ul>
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="fairness" className="space-y-4">
+          {/* Fair Take Summary */}
+          {analysis.fairTake && (
+            <Card className="border-l-4 border-l-blue-500">
+              <CardHeader>
+                <CardTitle className="text-base">Balanced Assessment</CardTitle>
+                <CardDescription>
+                  Verifier-adjusted summary for public consumption
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm break-words">{analysis.fairTake}</p>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Critic Corrections */}
+          {verifierCorrections.critic_corrections && verifierCorrections.critic_corrections.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Critic Corrections</CardTitle>
+                <CardDescription>
+                  Places where the initial harsh assessment needed adjustment
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {verifierCorrections.critic_corrections.map((correction, i) => (
+                  <div key={i} className={cn(
+                    "rounded-lg border p-4",
+                    correction.severity === "major" ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950" :
+                    correction.severity === "moderate" ? "border-orange-200 bg-orange-50 dark:border-orange-900 dark:bg-orange-950" :
+                    "border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950"
+                  )}>
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-sm font-medium">Original Claim</p>
+                      <span className={cn(
+                        "rounded-full px-2 py-0.5 text-xs font-medium",
+                        correction.severity === "major" ? "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300" :
+                        correction.severity === "moderate" ? "bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300" :
+                        "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300"
+                      )}>
+                        {correction.severity}
+                      </span>
+                    </div>
+                    <p className="text-sm text-muted-foreground italic mb-3">"{correction.original_claim}"</p>
+                    <p className="text-sm font-medium">Issue</p>
+                    <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
+                    <p className="text-sm font-medium text-green-600 dark:text-green-400">Correction</p>
+                    <p className="text-sm">{correction.correction}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Extractor Corrections */}
+          {verifierCorrections.extractor_corrections && verifierCorrections.extractor_corrections.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Extractor Corrections</CardTitle>
+                <CardDescription>
+                  Adjustments to the extracted actionable content
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {verifierCorrections.extractor_corrections.map((correction, i) => (
+                  <div key={i} className="rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950 p-4">
+                    <p className="text-sm font-medium">Original Item</p>
+                    <p className="text-sm text-muted-foreground italic mb-3">"{correction.original_item}"</p>
+                    <p className="text-sm font-medium">Issue</p>
+                    <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
+                    <p className="text-sm font-medium text-green-600 dark:text-green-400">Correction</p>
+                    <p className="text-sm">{correction.correction}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Missed Context */}
+          {verifierCorrections.missed_context && verifierCorrections.missed_context.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Missed Context</CardTitle>
+                <CardDescription>
+                  Important nuances the initial analysis overlooked
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {verifierCorrections.missed_context.map((context, i) => (
+                  <div key={i} className="rounded-lg border border-purple-200 bg-purple-50 dark:border-purple-900 dark:bg-purple-950 p-4">
+                    <p className="text-sm font-medium">Context</p>
+                    <p className="text-sm mb-3">{context.context}</p>
+                    <p className="text-sm font-medium">Impact on Assessment</p>
+                    <p className="text-sm text-muted-foreground mb-3">{context.impact}</p>
+                    <p className="text-xs text-muted-foreground">Source: {context.source}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* No corrections message */}
+          {!analysis.fairTake &&
+            (!verifierCorrections.critic_corrections || verifierCorrections.critic_corrections.length === 0) &&
+            (!verifierCorrections.extractor_corrections || verifierCorrections.extractor_corrections.length === 0) &&
+            (!verifierCorrections.missed_context || verifierCorrections.missed_context.length === 0) && (
+            <Card>
+              <CardContent className="py-8 text-center">
+                <ShieldCheck className="h-12 w-12 mx-auto text-green-500 mb-4" />
+                <p className="font-medium">Verification Passed</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  The initial analysis was accurate and fair. No corrections needed.
+                </p>
               </CardContent>
             </Card>
           )}

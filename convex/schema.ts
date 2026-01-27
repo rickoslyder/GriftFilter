@@ -142,6 +142,8 @@ export default defineSchema({
     confidence: v.number(),
     isVerified: v.boolean(),
     embeddingId: v.optional(v.string()),
+    // Vector embedding for semantic search (1536 dimensions for OpenAI text-embedding-3-small)
+    embedding: v.optional(v.array(v.float64())),
     tags: v.optional(v.string()),
     createdAt: v.number(),
   })
@@ -149,7 +151,12 @@ export default defineSchema({
     .index("by_analysis", ["analysisId"])
     .index("by_channel", ["channelId"])
     .index("by_category", ["category"])
-    .index("by_confidence", ["confidence"]),
+    .index("by_confidence", ["confidence"])
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: 1536,
+      filterFields: ["category", "channelId"],
+    }),
 
   // ============================================
   // ANALYSIS JOBS

@@ -179,6 +179,68 @@ export const processAllJobs = action({
 });
 
 /**
+ * Recover stuck jobs that have been processing for too long
+ * This should be called periodically via cron to auto-recover from failures
+ */
+export const recoverStuckJobs = action({
+  args: {},
+  handler: async (ctx): Promise<{ recovered: number; failed: number; checked: number }> => {
+    // Get all stuck jobs
+    const stuckJobs = await ctx.runQuery(internal.analysisJobs.getStuckJobs, {});
+
+    if (stuckJobs.length === 0) {
+      return { recovered: 0, failed: 0, checked: 0 };
+    }
+
+    console.log(`[JobProcessor] Found ${stuckJobs.length} stuck job(s) to recover`);
+
+    let recovered = 0;
+    let failed = 0;
+
+    for (const job of stuckJobs) {
+      const elapsedMinutes = Math.round((Date.now() - (job.startedAt || 0)) / 60000);
+
+      console.log(
+        `[JobProcessor] Recovering stuck job for video ${job.videoId} ` +
+        `(step: ${job.currentStep}, elapsed: ${elapsedMinutes}min, attempts: ${job.attempts})`
+      );
+
+      // Reset the job
+      const result = await ctx.runMutation(internal.analysisJobs.resetStuckJob, {
+        jobId: job._id,
+        reason: `Job stuck at step "${job.currentStep}" for ${elapsedMinutes} minutes`,
+      });
+
+      if (result.action === "requeued") {
+        recovered++;
+
+        // Also reset the video status so it can be processed again
+        await ctx.runMutation(internal.videos.updateVideoStatus, {
+          videoId: job.videoId,
+          status: "pending",
+        });
+
+        console.log(`[JobProcessor] Requeued job (attempt ${result.attempts})`);
+      } else if (result.action === "marked_failed") {
+        failed++;
+
+        // Mark the video as failed too
+        await ctx.runMutation(internal.videos.updateVideoStatus, {
+          videoId: job.videoId,
+          status: "failed",
+          errorMessage: `Analysis failed after multiple recovery attempts`,
+        });
+
+        console.log(`[JobProcessor] Marked job as permanently failed`);
+      }
+    }
+
+    console.log(`[JobProcessor] Recovery complete: ${recovered} recovered, ${failed} marked failed`);
+    return { recovered, failed, checked: stuckJobs.length };
+  },
+});
+
+/**
  * Trigger analysis for a specific video
  * Use this to manually kick off analysis
  * FIXED: Now processes the specific video instead of picking from queue

@@ -51,6 +51,9 @@ export default function RootLayout({
                     <span className="hidden sm:inline">Leaderboard</span>
                     <span className="sm:hidden">Board</span>
                   </a>
+                  <a href="/about" className="text-muted-foreground hover:text-foreground">
+                    About
+                  </a>
                   <ThemeToggle />
                 </nav>
               </div>

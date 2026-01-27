@@ -9,11 +9,16 @@ import { api } from "@/convex/_generated/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { VideoCard } from "@/components/video-card";
 import { cn, getScoreColor, getScoreBgColor, formatNumber } from "@/lib/utils";
+import { TrendingUp, TrendingDown, Minus, RefreshCw, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useMutation } from "convex/react";
+import { useState } from "react";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 
 export default function ChannelPage() {
   const params = useParams();
   const ytChannelId = params.id as string;
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const channel = useQuery(api.channels.getChannelByYtId, { ytChannelId });
 
@@ -26,6 +31,31 @@ export default function ChannelPage() {
     api.nuggets.getNuggetsByChannel,
     channel ? { channelId: channel._id, limit: 10 } : "skip"
   );
+  const channelJob = useQuery(
+    api.channelJobs.getChannelJobByChannel,
+    channel ? { channelId: channel._id } : "skip"
+  );
+
+  const submitChannelJob = useMutation(api.channelJobs.submitChannelJob);
+
+  const handleBulkAnalysis = async () => {
+    if (!channel) return;
+    setIsSubmitting(true);
+    try {
+      await submitChannelJob({
+        ytChannelId: channel.ytChannelId,
+        channelName: channel.name,
+        maxVideos: 10,
+        includeShorts: false,
+      });
+    } catch (err) {
+      console.error("Failed to submit channel job:", err);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const isJobActive = Boolean(channelJob && ["queued", "fetching_videos", "processing"].includes(channelJob.status));
 
   if (!channel) {
     return (
@@ -62,6 +92,31 @@ export default function ChannelPage() {
               <span>{formatNumber(channel.subscriberCount)} subscribers</span>
             )}
             <span>{channel.totalVideosAnalyzed} videos analyzed</span>
+          </div>
+          <div className="mt-4">
+            <Button
+              onClick={handleBulkAnalysis}
+              disabled={isSubmitting || isJobActive}
+              variant={isJobActive ? "secondary" : "default"}
+              size="sm"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                  Submitting...
+                </>
+              ) : isJobActive ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                  Analyzing ({channelJob?.videosProcessed ?? 0}/{channelJob?.totalVideos ?? "?"})
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Analyze Latest 10 Videos
+                </>
+              )}
+            </Button>
           </div>
         </div>
       </div>
@@ -106,6 +161,66 @@ export default function ChannelPage() {
               </CardTitle>
             </CardHeader>
           </Card>
+        </div>
+      )}
+
+      {/* Trend & Themes Row */}
+      {(channel.substanceTrend || channel.topRepeatedPhrases) && (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          {channel.substanceTrend && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Quality Trend</CardDescription>
+                <div className="flex items-center gap-2">
+                  {channel.substanceTrend === "improving" && (
+                    <>
+                      <TrendingUp className="h-5 w-5 text-green-500" aria-hidden="true" />
+                      <CardTitle className="text-xl text-green-600 dark:text-green-400">
+                        Improving
+                      </CardTitle>
+                    </>
+                  )}
+                  {channel.substanceTrend === "declining" && (
+                    <>
+                      <TrendingDown className="h-5 w-5 text-red-500" aria-hidden="true" />
+                      <CardTitle className="text-xl text-red-600 dark:text-red-400">
+                        Declining
+                      </CardTitle>
+                    </>
+                  )}
+                  {channel.substanceTrend === "stable" && (
+                    <>
+                      <Minus className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+                      <CardTitle className="text-xl text-muted-foreground">
+                        Stable
+                      </CardTitle>
+                    </>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent>
+                <p className="text-xs text-muted-foreground">
+                  Based on last 3 videos vs previous 3
+                </p>
+              </CardContent>
+            </Card>
+          )}
+
+          {channel.topRepeatedPhrases && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Common Themes</CardDescription>
+                <CardTitle className="text-base font-normal">
+                  {channel.topRepeatedPhrases}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-xs text-muted-foreground">
+                  Most frequently mentioned topics across all analyzed videos
+                </p>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 

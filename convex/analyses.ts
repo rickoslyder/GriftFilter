@@ -72,6 +72,8 @@ export const createAnalysis = internalMutation({
     hardPartsSkipped: v.string(),
     deceptionScore: v.number(),
     substanceScore: v.number(),
+    noveltyScore: v.optional(v.number()),
+    rigorScore: v.optional(v.number()),
     marketingRatio: v.optional(v.number()),
     actionPlaybook: v.optional(v.string()),
     checklists: v.optional(v.string()),
@@ -79,6 +81,10 @@ export const createAnalysis = internalMutation({
     whatToIgnore: v.optional(v.string()),
     verifierCorrections: v.optional(v.string()),
     fairTake: v.optional(v.string()),
+    // Cost & token tracking
+    modelsUsed: v.optional(v.string()),
+    totalTokensUsed: v.optional(v.number()),
+    totalCost: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const analysisId = await ctx.db.insert("analyses", {
