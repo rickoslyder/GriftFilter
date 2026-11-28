@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, "hardening/**"]
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Tests, Ratchets & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+          cache: "npm"
+
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install worker dependencies
+        working-directory: analysis-worker
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck root, Convex, and worker
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit, property, and chaos tests
+        run: npm test
+
+      - name: Run architecture ratchets
+        run: npm run check:ratchets
+
+      - name: Build Next.js application
+        run: npm run build
+
+  formal-tla:
+    name: Formal Verification — TLA+ (TLC)
+    runs-on: ubuntu-latest
+    env:
+      TLA_VERSION: "v1.8.0"
+      TLA_SHA256: "df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache tla2tools.jar
+        id: cache-tla
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tla
+          key: tla2tools-${{ env.TLA_VERSION }}-${{ env.TLA_SHA256 }}
+
+      - name: Download & verify SHA256-pinned tla2tools.jar
+        if: steps.cache-tla.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/tla
+          curl -fsSL "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar" -o ~/.cache/tla/tla2tools.jar
+          echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools.jar" | sha256sum -c -
+
+      - name: Verify SHA256 of cached tla2tools.jar
+        run: echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools.jar" | sha256sum -c -
+
+      - name: Run TLC model checks (Fixed PASS + Buggy FAIL)
+        env:
+          TLA2TOOLS_JAR: ${{ env.HOME }}/.cache/tla/tla2tools.jar
+        run: npm run verify:tla
+
+  formal-lean:
+    name: Formal Verification — Lean 4 (decide)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - name: Cache elan / Lean 4 toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/lean/.lake
+          key: lean4-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.lean') }}
+
+      - name: Install elan & pinned Lean 4.16.0 toolchain
+        run: |
+          if ! command -v lake >/dev/null 2>&1; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Check Lean table export drift
+        run: npm run check:lean-drift
+
+      - name: Build & verify Lean 4 decide proofs
+        working-directory: formal/lean
+        run: lake build
