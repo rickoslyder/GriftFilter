@@ -181,6 +181,7 @@ export default defineSchema({
     agentThreadId: v.optional(v.string()),
     lastCheckpoint: v.optional(v.string()),
     attempts: v.number(),
+    runGeneration: v.optional(v.number()),
     lastError: v.optional(v.string()),
     priority: v.number(),
     createdAt: v.number(),
@@ -195,7 +196,7 @@ export default defineSchema({
   // ============================================
   channelJobs: defineTable({
     channelId: v.id("channels"),
-    requestedBy: v.id("users"),
+    requestedBy: v.optional(v.id("users")),
     status: v.union(
       v.literal("queued"),
       v.literal("fetching_videos"),
