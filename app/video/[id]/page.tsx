@@ -1,64 +1,151 @@
 "use client";
 
-// Force dynamic rendering to avoid static generation issues with Convex
-export const dynamic = "force-dynamic";
-
 import { useParams } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { Id } from "@/convex/_generated/dataModel";
+import type { Id } from "@/convex/_generated/dataModel";
 import { AnalysisProgress } from "@/components/analysis-progress";
 import dynamicImport from "next/dynamic";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-
-const AnalysisResults = dynamicImport(
-  () => import("@/components/analysis-results").then(mod => ({ default: mod.AnalysisResults })),
-  {
-    loading: () => <div className="animate-pulse bg-muted h-96 rounded-lg" />,
-    ssr: false
-  }
-);
 import { Button } from "@/components/ui/button";
 import { formatDuration, formatNumber } from "@/lib/utils";
 import { ArrowLeft, Share2, Check } from "lucide-react";
-import { useState, Suspense } from "react";
+import { useReducer, useRef, useEffect, Suspense } from "react";
 import { VideoDetailSkeleton } from "@/components/skeletons";
+import {
+  deriveVideoPageView,
+  INITIAL_SHARE_STATE,
+  shareReducer,
+  INITIAL_CHANNEL_BULK_STATE,
+  channelBulkReducer,
+  normalizeClientError,
+} from "@/lib/ui-state";
+
+const AnalysisResults = dynamicImport(
+  () => import("@/components/analysis-results").then((mod) => ({ default: mod.AnalysisResults })),
+  {
+    loading: () => <div className="animate-pulse bg-muted h-96 rounded-lg" />,
+    ssr: false,
+  }
+);
 
 function VideoPageContent() {
   const params = useParams();
   const videoId = params.id as Id<"videos">;
-  const [copied, setCopied] = useState(false);
+
+  const [shareState, dispatchShare] = useReducer(shareReducer, INITIAL_SHARE_STATE);
+  const [retryState, dispatchRetry] = useReducer(channelBulkReducer, INITIAL_CHANNEL_BULK_STATE);
+  const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const retryGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (shareTimerRef.current !== null) {
+        clearTimeout(shareTimerRef.current);
+      }
+    };
+  }, []);
 
   const video = useQuery(api.videos.getVideo, { videoId });
   const analysis = useQuery(api.analyses.getAnalysisByVideo, { videoId });
   const job = useQuery(api.analysisJobs.getJobByVideo, { videoId });
+  const submitVideo = useMutation(api.videos.submitVideo);
+
+  const scheduleShareReset = (gen: number) => {
+    if (shareTimerRef.current !== null) {
+      clearTimeout(shareTimerRef.current);
+    }
+    shareTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        dispatchShare({ type: "RESET", requestGen: gen });
+      }
+    }, 2000);
+  };
 
   const handleShare = async () => {
     const url = window.location.href;
+    const nextGen = shareState.requestGen + 1;
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (!mountedRef.current) return;
+      dispatchShare({ type: "COPIED" });
+      scheduleShareReset(nextGen);
     } catch {
-      // Fallback for browsers that don't support clipboard API
-      const input = document.createElement("input");
-      input.value = url;
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand("copy");
-      document.body.removeChild(input);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      try {
+        const input = document.createElement("input");
+        input.value = url;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand("copy");
+        document.body.removeChild(input);
+        if (!mountedRef.current) return;
+        dispatchShare({ type: "COPIED" });
+        scheduleShareReset(nextGen);
+      } catch {
+        if (!mountedRef.current) return;
+        dispatchShare({ type: "FAILED" });
+        scheduleShareReset(nextGen);
+      }
     }
   };
 
-  if (!video) {
+  const handleRetry = async (videoUrl: string) => {
+    if (retryState.status === "submitting") return;
+    const nextGen = retryState.requestGen + 1;
+    retryGenRef.current = nextGen;
+    dispatchRetry({ type: "SUBMIT_START" });
+    try {
+      await submitVideo({ url: videoUrl });
+      if (!mountedRef.current || retryGenRef.current !== nextGen) return;
+      dispatchRetry({ type: "SUBMIT_SUCCEEDED", requestGen: nextGen });
+    } catch (err) {
+      if (!mountedRef.current || retryGenRef.current !== nextGen) return;
+      dispatchRetry({
+        type: "SUBMIT_FAILED",
+        requestGen: nextGen,
+        error: normalizeClientError(err, "Failed to retry analysis"),
+      });
+    }
+  };
+
+  const view = deriveVideoPageView(video, analysis, job);
+
+  if (view.kind === "loading") {
     return (
       <div className="container py-10">
         <VideoDetailSkeleton />
       </div>
     );
   }
+
+  if (view.kind === "not_found") {
+    return (
+      <div className="container py-10">
+        <Card className="mx-auto max-w-lg">
+          <CardHeader>
+            <CardTitle>Video Not Found</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground">
+              We couldn&apos;t find an analysis for this video ID. It may have been removed or the link may be invalid.
+            </p>
+            <a
+              href="/"
+              className="inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Back to Home
+            </a>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const currentVideo = view.video;
 
   return (
     <div className="container py-10">
@@ -71,16 +158,16 @@ function VideoPageContent() {
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to Home
         </a>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleShare}
-          className="gap-2"
-        >
-          {copied ? (
+        <Button variant="outline" size="sm" onClick={handleShare} className="gap-2">
+          {shareState.status === "copied" ? (
             <>
               <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
               Copied!
+            </>
+          ) : shareState.status === "failed" ? (
+            <>
+              <Share2 className="h-4 w-4 text-red-500" aria-hidden="true" />
+              Copy failed
             </>
           ) : (
             <>
@@ -95,50 +182,53 @@ function VideoPageContent() {
         {/* Video Info */}
         <div className="lg:col-span-1">
           <Card>
-            {video.thumbnailUrl && (
+            {currentVideo.thumbnailUrl && (
               <div className="relative aspect-video">
                 <img
-                  src={video.thumbnailUrl}
-                  alt={video.title}
+                  src={currentVideo.thumbnailUrl}
+                  alt={currentVideo.title}
                   width={640}
                   height={360}
                   className="h-full w-full rounded-t-lg object-cover"
                 />
-                {video.duration && (
+                {currentVideo.duration && (
                   <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1 py-0.5 text-xs text-white">
-                    {formatDuration(video.duration)}
+                    {formatDuration(currentVideo.duration)}
                   </span>
                 )}
               </div>
             )}
             <CardHeader>
-              <CardTitle className="text-lg">{video.title}</CardTitle>
+              <CardTitle className="text-lg">{currentVideo.title}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {video.channelName && (
+              {currentVideo.channelName && (
                 <a
-                  href={video.ytChannelId ? `/channel/${video.ytChannelId}` : "#"}
+                  href={currentVideo.ytChannelId ? `/channel/${currentVideo.ytChannelId}` : "#"}
                   className="text-sm font-medium text-primary hover:underline"
                 >
-                  {video.channelName}
+                  {currentVideo.channelName}
                 </a>
               )}
 
               <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
-                {video.viewCount && <span>{formatNumber(video.viewCount)} views</span>}
-                {video.publishedAt && (
-                  <span>{new Date(video.publishedAt).toLocaleDateString()}</span>
+                {currentVideo.viewCount && (
+                  <span>{formatNumber(currentVideo.viewCount)} views</span>
+                )}
+                {currentVideo.publishedAt && (
+                  <span>{new Date(currentVideo.publishedAt).toLocaleDateString()}</span>
                 )}
               </div>
 
               <a
-                href={video.url}
+                href={currentVideo.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               >
                 Watch on YouTube
-                <svg aria-hidden="true"
+                <svg
+                  aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                   width="14"
                   height="14"
@@ -160,14 +250,27 @@ function VideoPageContent() {
 
         {/* Analysis Results */}
         <div className="lg:col-span-2">
-          {video.status !== "completed" ? (
-            <AnalysisProgress video={video} job={job} />
-          ) : analysis ? (
-            <AnalysisResults video={video} analysis={analysis} />
+          {view.kind === "failed" ? (
+            <AnalysisProgress
+              video={view.video}
+              job={view.job}
+              onRetry={() => handleRetry(view.video.url)}
+              isRetrying={retryState.status === "submitting"}
+              retryError={retryState.status === "error" ? retryState.error : null}
+            />
+          ) : view.kind === "in_progress" ? (
+            <AnalysisProgress video={view.video} job={view.job} />
+          ) : view.kind === "loading_analysis" ? (
+            <div className="animate-pulse bg-muted h-96 rounded-lg" />
+          ) : view.kind === "ready" ? (
+            <AnalysisResults video={view.video} analysis={view.analysis} />
           ) : (
             <Card>
-              <CardContent className="py-10 text-center">
+              <CardContent className="py-10 text-center space-y-4">
                 <p className="text-muted-foreground">No analysis available yet</p>
+                <a href="/" className="text-sm font-medium text-primary hover:underline">
+                  Back to Home
+                </a>
               </CardContent>
             </Card>
           )}
@@ -177,7 +280,6 @@ function VideoPageContent() {
   );
 }
 
-// Wrap in Suspense for nuqs (used by AnalysisResults for section tabs)
 export default function VideoPage() {
   return (
     <Suspense fallback={<VideoDetailSkeleton />}>

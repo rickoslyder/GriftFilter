@@ -1,9 +1,6 @@
 "use client";
 
-// Force dynamic rendering to avoid static generation issues with Convex
-export const dynamic = "force-dynamic";
-
-import { useState, useMemo, Suspense } from "react";
+import { useReducer, useMemo, useRef, useEffect, Suspense } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { useQueryState } from "nuqs";
@@ -13,21 +10,32 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { VideoCard } from "@/components/video-card";
 import { HomePageSkeleton } from "@/components/skeletons";
 import { extractYouTubeId } from "@/lib/utils";
+import {
+  INITIAL_VIDEO_SUBMIT_STATE,
+  videoSubmitReducer,
+  isVideoSubmitBusy,
+  normalizeClientError,
+} from "@/lib/ui-state";
 import { Search, X } from "lucide-react";
-import type { Doc } from "@/convex/_generated/dataModel";
 
 function HomePageContent() {
-  const [url, setUrl] = useState("");
-  const [error, setError] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitState, dispatch] = useReducer(videoSubmitReducer, INITIAL_VIDEO_SUBMIT_STATE);
+  const mountedRef = useRef(true);
+  const activeGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // URL-synced search query: /?q=searchterm
   const [searchQuery, setSearchQuery] = useQueryState("q", { defaultValue: "" });
 
   const submitVideo = useMutation(api.videos.submitVideo);
-  // Use combined query to fetch videos with analyses (eliminates N+1)
   const recentVideosWithAnalyses = useQuery(api.videos.listRecentVideosWithAnalyses, { limit: 20 });
 
-  // Filter videos based on search query
   const filteredVideos = useMemo(() => {
     if (!recentVideosWithAnalyses || !searchQuery.trim()) {
       return recentVideosWithAnalyses;
@@ -40,28 +48,36 @@ function HomePageContent() {
     });
   }, [recentVideosWithAnalyses, searchQuery]);
 
+  const busy = isVideoSubmitBusy(submitState);
+  const errorMessage =
+    submitState.status === "validation_error" || submitState.status === "error"
+      ? submitState.error
+      : null;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    if (busy) return;
 
-    const ytId = extractYouTubeId(url);
-    if (!ytId) {
-      setError("Please enter a valid YouTube URL");
-      return;
-    }
+    const candidateUrl = submitState.url.trim();
+    const ytId = extractYouTubeId(candidateUrl);
+    dispatch({ type: "SUBMIT_BEGIN" });
+    if (!ytId) return;
 
-    setIsSubmitting(true);
+    const gen = submitState.requestGen + 1;
+    activeGenRef.current = gen;
+
     try {
-      const result = await submitVideo({ url });
-      if (result.alreadyExists) {
-        window.location.href = `/video/${result.videoId}`;
-      } else {
-        window.location.href = `/video/${result.videoId}`;
-      }
+      const result = await submitVideo({ url: candidateUrl });
+      if (!mountedRef.current || activeGenRef.current !== gen) return;
+      dispatch({ type: "SUBMIT_SUCCEEDED", requestGen: gen, videoId: result.videoId });
+      window.location.href = `/video/${result.videoId}`;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit video");
-    } finally {
-      setIsSubmitting(false);
+      if (!mountedRef.current || activeGenRef.current !== gen) return;
+      dispatch({
+        type: "SUBMIT_FAILED",
+        requestGen: gen,
+        error: normalizeClientError(err, "Failed to submit video"),
+      });
     }
   };
 
@@ -82,27 +98,37 @@ function HomePageContent() {
         <CardHeader>
           <CardTitle>Analyze a Video</CardTitle>
           <CardDescription>
-            Enter a YouTube URL to get a brutal, evidence-based analysis
+            Enter a YouTube URL or video ID to get a brutal, evidence-based analysis
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex gap-2">
             <Input
-              type="url"
+              type="text"
+              inputMode="url"
               name="youtube-url"
               autoComplete="url"
               spellCheck={false}
               placeholder="https://youtube.com/watch?v=…"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              value={submitState.url}
+              onChange={(e) => dispatch({ type: "EDIT_URL", url: e.target.value })}
+              disabled={busy}
               className="flex-1"
               aria-label="YouTube video URL"
             />
-            <Button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "Analyzing…" : "Analyze"}
+            <Button type="submit" disabled={busy}>
+              {submitState.status === "redirecting"
+                ? "Opening…"
+                : submitState.status === "submitting"
+                  ? "Analyzing…"
+                  : "Analyze"}
             </Button>
           </form>
-          {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
+          {errorMessage && (
+            <p className="mt-2 text-sm text-red-500" role="alert">
+              {errorMessage}
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -110,7 +136,10 @@ function HomePageContent() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
           <h2 className="text-2xl font-semibold">Recently Analyzed</h2>
           <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Search
+              className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               type="search"
               name="search"
@@ -123,6 +152,7 @@ function HomePageContent() {
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery("")}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 aria-label="Clear search"
@@ -142,7 +172,7 @@ function HomePageContent() {
           </div>
         ) : searchQuery ? (
           <p className="text-center text-muted-foreground py-8">
-            No videos found matching "{searchQuery}"
+            No videos found matching &ldquo;{searchQuery}&rdquo;
           </p>
         ) : (
           <p className="text-center text-muted-foreground py-8">

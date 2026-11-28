@@ -2,44 +2,69 @@
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Button } from "@/components/ui/button";
 import { Doc } from "@/convex/_generated/dataModel";
+import { deriveAnalysisProgress } from "@/lib/ui-state";
+import { RefreshCw, Loader2 } from "lucide-react";
 
 interface AnalysisProgressProps {
   video: Doc<"videos">;
   job: Doc<"analysisJobs"> | null | undefined;
+  onRetry?: () => void;
+  isRetrying?: boolean;
+  retryError?: string | null;
 }
 
-const STEPS = [
-  { key: "fetching_transcript", label: "Fetching Transcript", description: "Getting video transcript from YouTube" },
-  { key: "running_critic", label: "Ruthless Critic", description: "Opus 4.5 analyzing for marketing tactics" },
-  { key: "running_extractor", label: "Extractor", description: "Sonnet 4.5 extracting actionable insights" },
-  { key: "running_verifier", label: "Verifier", description: "Haiku 4.5 checking for fairness" },
-  { key: "indexing_nuggets", label: "Indexing", description: "Saving insights to the library" },
-] as const;
+export function AnalysisProgress({
+  video,
+  job,
+  onRetry,
+  isRetrying = false,
+  retryError = null,
+}: AnalysisProgressProps) {
+  const { progressPercent, steps } = deriveAnalysisProgress(video, job);
+  const isFailed = video.status === "failed" || (video.status !== "completed" && job?.status === "failed");
 
-export function AnalysisProgress({ video, job }: AnalysisProgressProps) {
-  const currentStepIndex = job?.currentStep
-    ? STEPS.findIndex((s) => s.key === job.currentStep)
-    : -1;
-
-  const progress = job?.currentStep
-    ? Math.round(((currentStepIndex + 1) / STEPS.length) * 100)
-    : video.status === "pending"
-      ? 0
-      : 10;
-
-  if (video.status === "failed") {
+  if (isFailed) {
     return (
       <Card className="border-red-500/50">
         <CardHeader>
           <CardTitle className="text-red-500">Analysis Failed</CardTitle>
         </CardHeader>
-        <CardContent>
-          <p className="text-muted-foreground">{video.errorMessage || "An unknown error occurred"}</p>
-          {job?.lastError && (
-            <pre className="mt-4 overflow-auto rounded bg-muted p-4 text-sm">
+        <CardContent className="space-y-4">
+          <p className="text-muted-foreground">
+            {video.errorMessage || job?.lastError || "An unknown error occurred"}
+          </p>
+          {job?.lastError && job.lastError !== video.errorMessage && (
+            <pre className="overflow-auto rounded bg-muted p-4 text-sm">
               {job.lastError}
             </pre>
+          )}
+          {retryError && (
+            <p className="text-sm text-red-500" role="alert">
+              {retryError}
+            </p>
+          )}
+          {onRetry && (
+            <Button
+              onClick={onRetry}
+              disabled={isRetrying}
+              variant="outline"
+              size="sm"
+              className="gap-2"
+            >
+              {isRetrying ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Retrying…
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  Retry Analysis
+                </>
+              )}
+            </Button>
           )}
         </CardContent>
       </Card>
@@ -55,22 +80,23 @@ export function AnalysisProgress({ video, job }: AnalysisProgressProps) {
         <div className="space-y-2">
           <div className="flex justify-between text-sm">
             <span className="text-muted-foreground">Progress</span>
-            <span className="font-medium">{progress}%</span>
+            <span className="font-medium">{progressPercent}%</span>
           </div>
-          <Progress value={progress} className="h-2" />
+          <Progress value={progressPercent} className="h-2" />
         </div>
 
         <div className="space-y-4">
-          {STEPS.map((step, index) => {
-            const isComplete = currentStepIndex > index;
-            const isCurrent = currentStepIndex === index;
-            const isPending = currentStepIndex < index;
+          {steps.map((step, index) => {
+            const isComplete = step.state === "complete";
+            const isCurrent = step.state === "current";
+            const isPending = step.state === "pending";
 
             return (
-              <div key={step.key} className="flex items-start gap-4">
+              <div key={step.meta.key} className="flex items-start gap-4">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2">
                   {isComplete ? (
-                    <svg aria-hidden="true"
+                    <svg
+                      aria-hidden="true"
                       className="h-4 w-4 text-green-500"
                       fill="none"
                       viewBox="0 0 24 24"
@@ -90,8 +116,8 @@ export function AnalysisProgress({ video, job }: AnalysisProgressProps) {
                   )}
                 </div>
                 <div className={isPending ? "opacity-50" : ""}>
-                  <p className="font-medium">{step.label}</p>
-                  <p className="text-sm text-muted-foreground">{step.description}</p>
+                  <p className="font-medium">{step.meta.label}</p>
+                  <p className="text-sm text-muted-foreground">{step.meta.description}</p>
                 </div>
               </div>
             );

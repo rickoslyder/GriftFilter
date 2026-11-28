@@ -1,14 +1,19 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { classifyScoreBand } from "@/convex/domain/scoring";
+import { extractYouTubeId } from "@/convex/domain/analysisLifecycle";
+
+export { extractYouTubeId };
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
 export function formatDuration(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
+  const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const secs = safeSeconds % 60;
 
   if (hours > 0) {
     return `${hours}:${minutes.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
@@ -27,37 +32,37 @@ export function formatNumber(num: number): string {
 }
 
 export function getScoreColor(score: number, type: "deception" | "substance"): string {
+  const band = classifyScoreBand(score);
   if (type === "deception") {
-    if (score >= 70) return "text-red-500";
-    if (score >= 40) return "text-orange-500";
+    if (band === "high") return "text-red-500";
+    if (band === "medium") return "text-orange-500";
     return "text-green-500";
-  } else {
-    if (score >= 70) return "text-green-500";
-    if (score >= 40) return "text-yellow-500";
-    return "text-red-500";
   }
+  if (band === "high") return "text-green-500";
+  if (band === "medium") return "text-yellow-500";
+  return "text-red-500";
 }
 
 export function getScoreBgColor(score: number, type: "deception" | "substance"): string {
+  const band = classifyScoreBand(score);
   if (type === "deception") {
-    if (score >= 70) return "bg-red-500/10";
-    if (score >= 40) return "bg-orange-500/10";
+    if (band === "high") return "bg-red-500/10";
+    if (band === "medium") return "bg-orange-500/10";
     return "bg-green-500/10";
-  } else {
-    if (score >= 70) return "bg-green-500/10";
-    if (score >= 40) return "bg-yellow-500/10";
-    return "bg-red-500/10";
   }
+  if (band === "high") return "bg-green-500/10";
+  if (band === "medium") return "bg-yellow-500/10";
+  return "bg-red-500/10";
 }
 
-export function extractYouTubeId(url: string): string | null {
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/)([^&\n?#]+)/,
-    /^([a-zA-Z0-9_-]{11})$/,
-  ];
-  for (const pattern of patterns) {
-    const match = url.match(pattern);
-    if (match) return match[1];
+export function getScoreIndicatorColor(score: number, type: "deception" | "substance"): string {
+  const band = classifyScoreBand(score);
+  if (type === "deception") {
+    if (band === "high") return "bg-red-500";
+    if (band === "medium") return "bg-orange-500";
+    return "bg-green-500";
   }
-  return null;
+  if (band === "high") return "bg-green-500";
+  if (band === "medium") return "bg-yellow-500";
+  return "bg-red-500";
 }
