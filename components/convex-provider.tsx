@@ -7,7 +7,7 @@ const BUILD_PLACEHOLDER_CONVEX_URL = "https://build-placeholder.convex.cloud";
 
 export function ConvexClientProvider({ children }: { children: ReactNode }) {
   const convex = useMemo(() => {
-    const url = process.env.NEXT_PUBLIC_CONVEX_URL;
+    const url = process.env.NEXT_PUBLIC_CONVEX_URL?.trim();
     if (url) {
       return new ConvexReactClient(url);
     }
@@ -20,7 +20,23 @@ export function ConvexClientProvider({ children }: { children: ReactNode }) {
   }, []);
 
   if (!convex) {
-    return <>{children}</>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+        <div
+          role="alert"
+          className="max-w-md rounded-lg border border-border bg-card p-6 text-center shadow-sm space-y-3"
+        >
+          <h1 className="text-xl font-semibold">Configuration required</h1>
+          <p className="text-sm text-muted-foreground">
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+              NEXT_PUBLIC_CONVEX_URL
+            </code>{" "}
+            is not set. Configure this environment variable and reload the application to connect to
+            the backend.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return <ConvexProvider client={convex}>{children}</ConvexProvider>;

@@ -90,10 +90,10 @@ export type VideoSubmitState =
 
 export type VideoSubmitAction =
   | { readonly type: "EDIT_URL"; readonly url: string }
-  | { readonly type: "SUBMIT_BEGIN" }
+  | { readonly type: "SUBMIT_BEGIN"; readonly requestGen: number }
   | { readonly type: "SUBMIT_SUCCEEDED"; readonly requestGen: number; readonly videoId: string }
   | { readonly type: "SUBMIT_FAILED"; readonly requestGen: number; readonly error: string }
-  | { readonly type: "RESET" };
+  | { readonly type: "RESET"; readonly requestGen?: number };
 
 export const INITIAL_VIDEO_SUBMIT_STATE: VideoSubmitState = {
   status: "idle",
@@ -122,8 +122,8 @@ export function videoSubmitReducer(
     }
 
     case "SUBMIT_BEGIN": {
-      // Prevent duplicate concurrent submits while in flight
-      if (isVideoSubmitBusy(state)) {
+      // Prevent duplicate concurrent submits while in flight or stale generation replay
+      if (isVideoSubmitBusy(state) || action.requestGen <= state.requestGen) {
         return state;
       }
       const ytId = extractYouTubeId(state.url);
@@ -138,7 +138,7 @@ export function videoSubmitReducer(
       return {
         status: "submitting",
         url: state.url.trim(),
-        requestGen: state.requestGen + 1,
+        requestGen: action.requestGen,
       };
     }
 
@@ -167,10 +167,14 @@ export function videoSubmitReducer(
     }
 
     case "RESET": {
+      const nextGen =
+        action.requestGen !== undefined && action.requestGen > state.requestGen
+          ? action.requestGen
+          : state.requestGen + 1;
       return {
         status: "idle",
         url: state.url,
-        requestGen: state.requestGen + 1,
+        requestGen: nextGen,
       };
     }
   }
@@ -211,11 +215,11 @@ export type SearchState<T> =
 
 export type SearchAction<T> =
   | { readonly type: "SET_DRAFT"; readonly draftQuery: string }
-  | { readonly type: "START_SEARCH" }
+  | { readonly type: "START_SEARCH"; readonly requestGen: number; readonly query?: string }
   | { readonly type: "SEARCH_RESOLVED"; readonly requestGen: number; readonly results: readonly T[] }
   | { readonly type: "SEARCH_FAILED"; readonly requestGen: number; readonly error: string }
   | { readonly type: "SEARCH_ABORTED"; readonly requestGen: number }
-  | { readonly type: "CLEAR" };
+  | { readonly type: "CLEAR"; readonly requestGen: number };
 
 export function createInitialSearchState<T>(): SearchState<T> {
   return {
@@ -238,7 +242,10 @@ export function searchReducer<T>(
     }
 
     case "START_SEARCH": {
-      const trimmed = state.draftQuery.trim();
+      if (action.requestGen <= state.requestGen) {
+        return state;
+      }
+      const trimmed = (action.query ?? state.draftQuery).trim();
       if (!trimmed) {
         return state;
       }
@@ -246,7 +253,7 @@ export function searchReducer<T>(
         status: "searching",
         draftQuery: state.draftQuery,
         executedQuery: trimmed,
-        requestGen: state.requestGen + 1,
+        requestGen: action.requestGen,
       };
     }
 
@@ -297,10 +304,12 @@ export function searchReducer<T>(
     }
 
     case "CLEAR": {
+      const nextGen =
+        action.requestGen > state.requestGen ? action.requestGen : state.requestGen + 1;
       return {
         status: "idle",
         draftQuery: "",
-        requestGen: state.requestGen + 1,
+        requestGen: nextGen,
       };
     }
   }
@@ -437,7 +446,7 @@ export type ChannelBulkState =
   | { readonly status: "error"; readonly error: string; readonly requestGen: number };
 
 export type ChannelBulkAction =
-  | { readonly type: "SUBMIT_START" }
+  | { readonly type: "SUBMIT_START"; readonly requestGen: number }
   | { readonly type: "SUBMIT_SUCCEEDED"; readonly requestGen: number }
   | { readonly type: "SUBMIT_FAILED"; readonly requestGen: number; readonly error: string }
   | { readonly type: "CLEAR_ERROR" };
@@ -453,8 +462,10 @@ export function channelBulkReducer(
 ): ChannelBulkState {
   switch (action.type) {
     case "SUBMIT_START": {
-      if (state.status === "submitting") return state;
-      return { status: "submitting", requestGen: state.requestGen + 1 };
+      if (state.status === "submitting" || action.requestGen <= state.requestGen) {
+        return state;
+      }
+      return { status: "submitting", requestGen: action.requestGen };
     }
     case "SUBMIT_SUCCEEDED": {
       if (state.status !== "submitting" || action.requestGen !== state.requestGen) {
@@ -519,8 +530,8 @@ export type ShareState =
   | { readonly status: "failed"; readonly requestGen: number };
 
 export type ShareAction =
-  | { readonly type: "COPIED" }
-  | { readonly type: "FAILED" }
+  | { readonly type: "COPIED"; readonly requestGen: number }
+  | { readonly type: "FAILED"; readonly requestGen: number }
   | { readonly type: "RESET"; readonly requestGen: number };
 
 export const INITIAL_SHARE_STATE: ShareState = {
@@ -531,9 +542,15 @@ export const INITIAL_SHARE_STATE: ShareState = {
 export function shareReducer(state: ShareState, action: ShareAction): ShareState {
   switch (action.type) {
     case "COPIED":
-      return { status: "copied", requestGen: state.requestGen + 1 };
+      if (action.requestGen <= state.requestGen) {
+        return state;
+      }
+      return { status: "copied", requestGen: action.requestGen };
     case "FAILED":
-      return { status: "failed", requestGen: state.requestGen + 1 };
+      if (action.requestGen <= state.requestGen) {
+        return state;
+      }
+      return { status: "failed", requestGen: action.requestGen };
     case "RESET":
       if (action.requestGen !== state.requestGen) {
         return state;

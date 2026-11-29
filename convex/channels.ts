@@ -98,16 +98,29 @@ export const getOrCreateChannelInternal = internalMutation({
   },
 });
 
+const MAX_CHANNEL_VIDEO_SCAN = 400;
+const MAX_CHANNEL_VIDEOS_FOR_METRICS = 200;
+const MAX_CHANNEL_NUGGETS_FOR_METRICS = 500;
+
 export const updateChannelMetrics = internalMutation({
   args: {
     channelId: v.id("channels"),
   },
   handler: async (ctx, args) => {
-    const videos = await ctx.db
+    const channel = await ctx.db.get(args.channelId);
+    if (!channel) return;
+
+    // Strictly cap index scan before status filtering so channels with many non-completed
+    // videos can never blow Convex's per-transaction document read limit.
+    const recentVideos = await ctx.db
       .query("videos")
       .withIndex("by_channel", (q) => q.eq("channelId", args.channelId))
-      .filter((q) => q.eq(q.field("status"), "completed"))
-      .collect();
+      .order("desc")
+      .take(MAX_CHANNEL_VIDEO_SCAN);
+
+    const videos = recentVideos
+      .filter((video) => video.status === "completed")
+      .slice(0, MAX_CHANNEL_VIDEOS_FOR_METRICS);
 
     if (videos.length === 0) return;
 
@@ -131,7 +144,8 @@ export const updateChannelMetrics = internalMutation({
     const nuggets = await ctx.db
       .query("nuggets")
       .withIndex("by_channel", (q) => q.eq("channelId", args.channelId))
-      .collect();
+      .order("desc")
+      .take(MAX_CHANNEL_NUGGETS_FOR_METRICS);
 
     const metrics = computeChannelMetrics({
       analysesMostRecentFirst: validAnalyses,

@@ -106,7 +106,7 @@ async function fetchWithSupadata(videoId: string): Promise<TranscriptResult | nu
   }
 
   try {
-    const url = `https://www.youtube.com/watch?v=${videoId}`;
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
     const response = await fetch(
       `https://api.supadata.ai/v1/transcript?url=${encodeURIComponent(url)}&mode=auto`,
       {

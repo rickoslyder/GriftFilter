@@ -7,12 +7,14 @@ import {
   createVerifierCaptureSession,
 } from "./analysis-tools.js";
 import {
+  DEFAULT_PIPELINE_TIMEOUT_MS,
   extractJson,
   coerceCriticOutput,
   coerceVerifierOutput,
   parseMarkdownVerifier,
   buildFallbackVerifierOutput,
   resolveFinalScores,
+  runWithTimeout,
   type CriticOutput,
   type ExtractorOutput,
   type VerifierOutput,
@@ -31,7 +33,20 @@ export type {
 // Path to Claude Code CLI - explicitly set for Docker environment
 const CLAUDE_CLI_PATH = process.env.CLAUDE_CLI_PATH || "/usr/local/bin/claude";
 
-async function runCritic(transcript: string, videoTitle: string): Promise<CriticOutput> {
+function throwIfAborted(controller: AbortController): void {
+  if (controller.signal.aborted) {
+    throw controller.signal.reason instanceof Error
+      ? controller.signal.reason
+      : new Error("Analysis pipeline aborted");
+  }
+}
+
+async function runCritic(
+  transcript: string,
+  videoTitle: string,
+  abortController: AbortController
+): Promise<CriticOutput> {
+  throwIfAborted(abortController);
   let result = "";
   console.log("[Critic] Starting analysis...");
 
@@ -49,6 +64,7 @@ ${transcript}
 After analyzing, call the submit_critic_analysis tool with your complete analysis.`,
     options: {
       pathToClaudeCodeExecutable: CLAUDE_CLI_PATH,
+      abortController,
       allowedTools: ["Read", "Grep", "Glob"],
       agents: {
         "ruthless-critic": griftFilterAgents["ruthless-critic"],
@@ -65,6 +81,7 @@ After analyzing, call the submit_critic_analysis tool with your complete analysi
     }
   }
 
+  throwIfAborted(abortController);
   console.log("[Critic] Complete, raw output length:", result.length);
 
   const toolOutput = session.getCaptured();
@@ -86,8 +103,10 @@ After analyzing, call the submit_critic_analysis tool with your complete analysi
 
 async function runExtractor(
   transcript: string,
-  criticOutput: CriticOutput
+  criticOutput: CriticOutput,
+  abortController: AbortController
 ): Promise<ExtractorOutput> {
+  throwIfAborted(abortController);
   let result = "";
   console.log("[Extractor] Starting extraction...");
 
@@ -109,6 +128,7 @@ After extracting, call the submit_extractor_output tool with your complete extra
     prompt,
     options: {
       pathToClaudeCodeExecutable: CLAUDE_CLI_PATH,
+      abortController,
       allowedTools: ["Read", "Grep"],
       agents: {
         extractor: griftFilterAgents["extractor"],
@@ -125,6 +145,7 @@ After extracting, call the submit_extractor_output tool with your complete extra
     }
   }
 
+  throwIfAborted(abortController);
   console.log("[Extractor] Complete, raw output length:", result.length);
 
   const toolOutput = session.getCaptured();
@@ -142,8 +163,10 @@ After extracting, call the submit_extractor_output tool with your complete extra
 async function runVerifier(
   transcript: string,
   criticOutput: CriticOutput,
-  extractorOutput: ExtractorOutput | null
+  extractorOutput: ExtractorOutput | null,
+  abortController: AbortController
 ): Promise<VerifierOutput> {
+  throwIfAborted(abortController);
   let result = "";
   console.log("[Verifier] Starting verification...");
 
@@ -170,6 +193,7 @@ After verifying, call the submit_verifier_output tool with your complete verific
     prompt,
     options: {
       pathToClaudeCodeExecutable: CLAUDE_CLI_PATH,
+      abortController,
       allowedTools: ["Read", "Grep", "WebSearch", "WebFetch"],
       agents: {
         verifier: griftFilterAgents["verifier"],
@@ -186,6 +210,7 @@ After verifying, call the submit_verifier_output tool with your complete verific
     }
   }
 
+  throwIfAborted(abortController);
   console.log("[Verifier] Complete, raw output length:", result.length);
 
   const toolOutput = session.getCaptured();
@@ -220,58 +245,83 @@ After verifying, call the submit_verifier_output tool with your complete verific
 
 /**
  * Main analysis pipeline - runs Critic -> Extractor -> Verifier
+ * Bounded by a configurable overall timeout so hung agent runs cannot leak in-flight slots.
  */
 export async function runAnalysisPipeline(input: AnalysisInput): Promise<AnalysisResult> {
-  const { title, transcript, skipVerifier = false } = input;
+  const {
+    title,
+    transcript,
+    skipVerifier = false,
+    timeoutMs = DEFAULT_PIPELINE_TIMEOUT_MS,
+  } = input;
 
-  const criticOutput = await runCritic(transcript, title);
-  if (!criticOutput || typeof criticOutput !== "object") {
-    throw new Error("Critic returned invalid output structure");
-  }
+  return runWithTimeout(
+    async (abortController) => {
+      const criticOutput = await runCritic(transcript, title, abortController);
+      if (!criticOutput || typeof criticOutput !== "object" || Array.isArray(criticOutput)) {
+        throw new Error("Critic returned invalid output structure");
+      }
 
-  criticOutput.valid_nuggets = criticOutput.valid_nuggets || [];
-  criticOutput.misleading_points = criticOutput.misleading_points || [];
-  criticOutput.hard_parts_skipped = criticOutput.hard_parts_skipped || [];
-  criticOutput.marketing_tactics_used = criticOutput.marketing_tactics_used || [];
+      criticOutput.valid_nuggets = criticOutput.valid_nuggets || [];
+      criticOutput.misleading_points = criticOutput.misleading_points || [];
+      criticOutput.hard_parts_skipped = criticOutput.hard_parts_skipped || [];
+      criticOutput.marketing_tactics_used = criticOutput.marketing_tactics_used || [];
 
-  console.log(
-    `[Pipeline] Critic scores - Deception: ${criticOutput.deception_score}, Substance: ${criticOutput.substance_score}`
+      console.log(
+        `[Pipeline] Critic scores - Deception: ${criticOutput.deception_score}, Substance: ${criticOutput.substance_score}`
+      );
+
+      throwIfAborted(abortController);
+
+      let extractorOutput: ExtractorOutput | null = null;
+      if (criticOutput.valid_nuggets.length > 0) {
+        console.log(
+          `[Pipeline] Found ${criticOutput.valid_nuggets.length} valid nuggets, running Extractor`
+        );
+        try {
+          extractorOutput = await runExtractor(transcript, criticOutput, abortController);
+        } catch (extractorError) {
+          throwIfAborted(abortController);
+          console.log(
+            `[Pipeline] Extractor failed (non-fatal): ${extractorError instanceof Error ? extractorError.message : "Unknown error"}`
+          );
+        }
+      } else {
+        console.log("[Pipeline] No valid nuggets found, skipping Extractor");
+      }
+
+      throwIfAborted(abortController);
+
+      let verifierOutput: VerifierOutput | null = null;
+      if (!skipVerifier) {
+        try {
+          verifierOutput = await runVerifier(
+            transcript,
+            criticOutput,
+            extractorOutput,
+            abortController
+          );
+        } catch (verifierError) {
+          throwIfAborted(abortController);
+          console.log(
+            `[Pipeline] Verifier failed, using Critic scores: ${verifierError instanceof Error ? verifierError.message : "Unknown error"}`
+          );
+          verifierOutput = buildFallbackVerifierOutput(criticOutput);
+        }
+      }
+
+      throwIfAborted(abortController);
+
+      const finalScores = resolveFinalScores(criticOutput, verifierOutput);
+
+      return {
+        criticOutput,
+        extractorOutput,
+        verifierOutput,
+        ...finalScores,
+      };
+    },
+    timeoutMs,
+    "Analysis pipeline"
   );
-
-  let extractorOutput: ExtractorOutput | null = null;
-  if (criticOutput.valid_nuggets.length > 0) {
-    console.log(
-      `[Pipeline] Found ${criticOutput.valid_nuggets.length} valid nuggets, running Extractor`
-    );
-    try {
-      extractorOutput = await runExtractor(transcript, criticOutput);
-    } catch (extractorError) {
-      console.log(
-        `[Pipeline] Extractor failed (non-fatal): ${extractorError instanceof Error ? extractorError.message : "Unknown error"}`
-      );
-    }
-  } else {
-    console.log("[Pipeline] No valid nuggets found, skipping Extractor");
-  }
-
-  let verifierOutput: VerifierOutput | null = null;
-  if (!skipVerifier) {
-    try {
-      verifierOutput = await runVerifier(transcript, criticOutput, extractorOutput);
-    } catch (verifierError) {
-      console.log(
-        `[Pipeline] Verifier failed, using Critic scores: ${verifierError instanceof Error ? verifierError.message : "Unknown error"}`
-      );
-      verifierOutput = buildFallbackVerifierOutput(criticOutput);
-    }
-  }
-
-  const finalScores = resolveFinalScores(criticOutput, verifierOutput);
-
-  return {
-    criticOutput,
-    extractorOutput,
-    verifierOutput,
-    ...finalScores,
-  };
 }

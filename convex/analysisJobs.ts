@@ -6,6 +6,7 @@ import {
   internalQuery,
   type MutationCtx,
 } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
   STUCK_JOB_THRESHOLD_MS,
@@ -19,6 +20,7 @@ import {
   decideDispatchFailure,
   decideStuckJobRecovery,
   decideSubmitExistingVideo,
+  decideLegacyStatusUpdate,
   lookupJobTransition,
   projectVideoStatusForStep,
 } from "./domain/analysisLifecycle";
@@ -26,7 +28,6 @@ import {
   categorizeNugget,
   clampScore,
   clampUnitInterval,
-  computeChannelMetrics,
 } from "./domain/scoring";
 
 // ============================================
@@ -259,58 +260,6 @@ export async function resetVideoAndJobAtomically(
   return { reset: true };
 }
 
-/**
- * Helper to recompute and patch channel metrics inside the same Convex transaction.
- */
-async function recomputeChannelMetricsInTx(
-  ctx: MutationCtx,
-  channelId: Id<"channels">
-): Promise<void> {
-  const videos = await ctx.db
-    .query("videos")
-    .withIndex("by_channel", (q) => q.eq("channelId", channelId))
-    .filter((q) => q.eq(q.field("status"), "completed"))
-    .collect();
-
-  if (videos.length === 0) return;
-
-  const sortedVideos = videos.sort((a, b) => (b.analyzedAt ?? 0) - (a.analyzedAt ?? 0));
-
-  const analyses = await Promise.all(
-    sortedVideos.map((video) =>
-      ctx.db
-        .query("analyses")
-        .withIndex("by_video", (q) => q.eq("videoId", video._id))
-        .order("desc")
-        .first()
-    )
-  );
-
-  const validAnalyses = analyses.filter((a): a is NonNullable<typeof a> => a !== null);
-  if (validAnalyses.length === 0) return;
-
-  const nuggets = await ctx.db
-    .query("nuggets")
-    .withIndex("by_channel", (q) => q.eq("channelId", channelId))
-    .collect();
-
-  const metrics = computeChannelMetrics({
-    analysesMostRecentFirst: validAnalyses,
-    nuggetInsights: nuggets.map((n) => n.insight),
-  });
-
-  if (!metrics) return;
-
-  await ctx.db.patch(channelId, {
-    avgDeceptionScore: metrics.avgDeceptionScore,
-    avgSubstanceScore: metrics.avgSubstanceScore,
-    totalVideosAnalyzed: metrics.totalVideosAnalyzed,
-    lastAnalyzedAt: Date.now(),
-    substanceTrend: metrics.substanceTrend,
-    topRepeatedPhrases: metrics.topRepeatedPhrases,
-  });
-}
-
 // ============================================
 // ATOMIC STATE-MACHINE MUTATIONS
 // ============================================
@@ -493,14 +442,13 @@ export const advanceJobStep = internalMutation({
       .withIndex("by_video", (q) => q.eq("videoId", args.videoId))
       .first();
 
-    if (!job || job.status !== "processing") {
+    if (!job || !lookupJobTransition(job.status, "advance_step").allowed) {
       return { updated: false as const };
     }
 
     if (
-      args.runGeneration !== undefined &&
       job.runGeneration !== undefined &&
-      args.runGeneration !== job.runGeneration
+      (args.runGeneration === undefined || args.runGeneration !== job.runGeneration)
     ) {
       return { updated: false as const, stale: true as const };
     }
@@ -592,8 +540,8 @@ export const recordDispatchFailure = internalMutation({
  *   - Guards status === "processing" and matching runGeneration (idempotent if already completed)
  *   - Inserts analyses + nuggets rows
  *   - Marks analysisJobs & videos completed
- *   - Recomputes channel metrics
- * All within ONE atomic Convex transaction (zero split-brain, zero duplicate rows).
+ *   - Schedules channel metrics recomputation transactionally (bounded reads in separate tx)
+ * All core writes happen within ONE atomic Convex transaction (zero split-brain, zero duplicate rows).
  */
 export const completeAnalysisRun = internalMutation({
   args: {
@@ -781,7 +729,9 @@ export const completeAnalysisRun = internalMutation({
     });
 
     if (channelId) {
-      await recomputeChannelMetricsInTx(ctx, channelId);
+      await ctx.scheduler.runAfter(0, internal.channels.updateChannelMetrics, {
+        channelId,
+      });
     }
 
     return {
@@ -876,28 +826,31 @@ export const updateStatus = internalMutation({
       throw new Error("Job not found for video");
     }
 
-    // Completed is strictly terminal under automated updates
-    if (job.status === "completed") {
+    const decision = decideLegacyStatusUpdate(job.status, updates.status, updates.currentStep);
+    if (!decision.allowed) {
       return;
     }
 
     const patchData: Record<string, unknown> = {};
 
-    if (updates.status !== undefined) {
-      patchData.status = updates.status;
-      if (updates.status === "processing" && !job.startedAt) {
+    if (decision.statusChanged) {
+      patchData.status = decision.nextJobStatus;
+      if (decision.bumpRunGeneration) {
+        patchData.runGeneration = (job.runGeneration ?? 0) + 1;
         patchData.startedAt = Date.now();
+        patchData.completedAt = undefined;
       }
-      if (updates.status === "queued") {
+      if (decision.clearStartedAt) {
         patchData.startedAt = undefined;
         patchData.currentStep = undefined;
+        patchData.completedAt = undefined;
       }
-      if (updates.status === "completed" || updates.status === "failed") {
+      if (decision.nextJobStatus === "completed" || decision.nextJobStatus === "failed") {
         patchData.completedAt = Date.now();
       }
     }
 
-    if (updates.currentStep !== undefined && updates.status !== "queued") {
+    if (updates.currentStep !== undefined && !decision.clearStartedAt) {
       patchData.currentStep = updates.currentStep;
     }
 
@@ -914,7 +867,20 @@ export const updateStatus = internalMutation({
       patchData.lastCheckpoint = updates.lastCheckpoint;
     }
 
-    await ctx.db.patch(job._id, patchData);
+    if (Object.keys(patchData).length > 0) {
+      await ctx.db.patch(job._id, patchData);
+    }
+
+    if (decision.statusChanged || updates.currentStep !== undefined) {
+      await ctx.db.patch(videoId, {
+        status: decision.nextVideoStatus,
+        ...(decision.nextVideoStatus === "failed" && updates.lastError
+          ? { errorMessage: updates.lastError }
+          : decision.clearStartedAt || decision.nextVideoStatus === "analyzing"
+            ? { errorMessage: undefined }
+            : {}),
+      });
+    }
   },
 });
 

@@ -144,6 +144,7 @@ export interface AnalysisInput {
   title: string;
   transcript: string;
   skipVerifier?: boolean;
+  timeoutMs?: number;
 }
 
 export interface AnalysisResult {
@@ -235,24 +236,31 @@ export function findBalancedJsonObject(text: string): string | null {
   return null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /**
- * Extract and parse JSON from agent output (markdown fenced blocks or balanced object).
+ * Extract and parse a JSON object from agent output (markdown fenced blocks or balanced object).
+ * Requires parsed results to be non-null, non-array plain objects; otherwise continues scanning.
  */
 export function extractJson<T>(text: string, agentName: string): T {
   if (!text || text.trim().length === 0) {
     throw new Error(`${agentName} returned empty output`);
   }
 
-  const codeBlockMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (codeBlockMatch) {
+  for (const codeBlockMatch of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) {
     try {
-      return JSON.parse(codeBlockMatch[1].trim()) as T;
+      const parsed: unknown = JSON.parse(codeBlockMatch[1].trim());
+      if (isRecord(parsed)) {
+        return parsed as T;
+      }
     } catch {
-      // Fall through to balanced object scanner
+      // Continue scanning subsequent fences or balanced object candidates
     }
   }
 
-  // Try balanced JSON objects starting at each `{` until one parses cleanly
+  // Try balanced JSON objects starting at each `{` until one parses cleanly as a plain object
   let searchOffset = 0;
   while (searchOffset < text.length) {
     const nextBrace = text.indexOf("{", searchOffset);
@@ -260,7 +268,10 @@ export function extractJson<T>(text: string, agentName: string): T {
     const candidate = findBalancedJsonObject(text.slice(nextBrace));
     if (candidate) {
       try {
-        return JSON.parse(candidate) as T;
+        const parsed: unknown = JSON.parse(candidate);
+        if (isRecord(parsed)) {
+          return parsed as T;
+        }
       } catch {
         // Advance past this brace and continue scanning
       }
@@ -278,10 +289,22 @@ export function extractJson<T>(text: string, agentName: string): T {
 // ============================================================================
 
 export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
-  const assessment = (raw.overall_assessment || raw.assessment || {}) as Record<string, unknown>;
-  const redFlags = (raw.red_flags || raw.redFlags || {}) as Record<string, unknown>;
-  const greenFlags = (raw.green_flags || raw.greenFlags || {}) as Record<string, unknown>;
-  const detailedAnalysis = (raw.detailed_analysis || {}) as Record<string, unknown>;
+  const assessment = isRecord(raw.overall_assessment)
+    ? raw.overall_assessment
+    : isRecord(raw.assessment)
+      ? raw.assessment
+      : {};
+  const redFlags = isRecord(raw.red_flags)
+    ? raw.red_flags
+    : isRecord(raw.redFlags)
+      ? raw.redFlags
+      : {};
+  const greenFlags = isRecord(raw.green_flags)
+    ? raw.green_flags
+    : isRecord(raw.greenFlags)
+      ? raw.greenFlags
+      : {};
+  const detailedAnalysis = isRecord(raw.detailed_analysis) ? raw.detailed_analysis : {};
 
   const extractDeceptionScore = (): number => {
     if (typeof raw.deception_score === "number" && Number.isFinite(raw.deception_score)) {
@@ -357,9 +380,9 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
     }
 
     const nuggets = Array.isArray(raw.valid_nuggets)
-      ? raw.valid_nuggets
+      ? raw.valid_nuggets.filter(isRecord)
       : Array.isArray(raw.insights)
-        ? raw.insights
+        ? raw.insights.filter(isRecord)
         : [];
     if (nuggets.length > 0) {
       return Math.min(90, 40 + nuggets.length * 10);
@@ -391,7 +414,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
 
   const extractValidNuggets = (): CriticOutput["valid_nuggets"] => {
     if (Array.isArray(raw.valid_nuggets) && raw.valid_nuggets.length > 0) {
-      return (raw.valid_nuggets as Array<Record<string, unknown>>).map((n) => ({
+      return raw.valid_nuggets.filter(isRecord).map((n) => ({
         insight: String(n.insight || ""),
         quote: String(n.quote || ""),
         timestamp: typeof n.timestamp === "string" ? n.timestamp : undefined,
@@ -400,7 +423,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
       }));
     }
     if (Array.isArray(raw.insights) && raw.insights.length > 0) {
-      return (raw.insights as Array<Record<string, unknown>>).map((n) => ({
+      return raw.insights.filter(isRecord).map((n) => ({
         insight: String(n.insight || ""),
         quote: String(n.quote || ""),
         timestamp: typeof n.timestamp === "string" ? n.timestamp : undefined,
@@ -409,7 +432,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
       }));
     }
     if (Array.isArray(detailedAnalysis.valid_nuggets)) {
-      return (detailedAnalysis.valid_nuggets as Array<Record<string, unknown>>).map((n) => ({
+      return detailedAnalysis.valid_nuggets.filter(isRecord).map((n) => ({
         insight: String(n.insight || ""),
         quote: String(n.quote || ""),
         timestamp: typeof n.timestamp === "string" ? n.timestamp : undefined,
@@ -418,7 +441,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
       }));
     }
     if (Array.isArray(detailedAnalysis.green_flags)) {
-      return (detailedAnalysis.green_flags as Array<Record<string, unknown>>).map((f) => ({
+      return detailedAnalysis.green_flags.filter(isRecord).map((f) => ({
         insight: String(f.flag || f.insight || f.description || ""),
         quote: String(f.evidence || f.quote || ""),
         conditions_when_true: String(f.explanation || ""),
@@ -428,13 +451,14 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
         ),
       }));
     }
-    const credibilitySignals = (raw.credibility_signals || {}) as Record<string, unknown>;
+    const credibilitySignals = isRecord(raw.credibility_signals) ? raw.credibility_signals : {};
     if (
       Array.isArray(credibilitySignals.verifiable_claims) &&
       credibilitySignals.verifiable_claims.length > 0
     ) {
-      return (credibilitySignals.verifiable_claims as Array<Record<string, unknown> | string>).map(
-        (c, i) => {
+      return credibilitySignals.verifiable_claims
+        .filter((c): c is string | Record<string, unknown> => typeof c === "string" || isRecord(c))
+        .map((c, i) => {
           if (typeof c === "string") {
             return {
               insight: c,
@@ -452,8 +476,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
             ),
             confidence: clampUnitInterval(c.confidence, 0.8),
           };
-        }
-      );
+        });
     }
     return [];
   };
@@ -470,7 +493,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
   return {
     overall_take: extractOverallTake(),
     misleading_points: Array.isArray(raw.misleading_points)
-      ? (raw.misleading_points as Array<Record<string, unknown>>).map((c) => ({
+      ? raw.misleading_points.filter(isRecord).map((c) => ({
           claim: String(c.claim || ""),
           quote: String(c.quote || ""),
           timestamp: typeof c.timestamp === "string" ? c.timestamp : undefined,
@@ -479,7 +502,7 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
           severity: normalizeClaimSeverity(c.severity),
         }))
       : Array.isArray(raw.key_claims)
-        ? (raw.key_claims as Array<Record<string, unknown>>).map((c) => ({
+        ? raw.key_claims.filter(isRecord).map((c) => ({
             claim: String(c.claim || ""),
             quote: String(c.quote || c.evidence || ""),
             timestamp: typeof c.timestamp === "string" ? c.timestamp : undefined,
@@ -492,12 +515,22 @@ export function coerceCriticOutput(raw: Record<string, unknown>): CriticOutput {
         : [],
     valid_nuggets: extractValidNuggets(),
     hard_parts_skipped: Array.isArray(raw.hard_parts_skipped)
-      ? (raw.hard_parts_skipped as unknown[]).map((item) => String(item))
+      ? (raw.hard_parts_skipped as unknown[])
+          .filter((item) => item !== null && item !== undefined)
+          .map((item) => String(item))
       : [],
     marketing_tactics_used: Array.isArray(raw.marketing_tactics_used)
-      ? (raw.marketing_tactics_used as CriticOutput["marketing_tactics_used"])
+      ? raw.marketing_tactics_used.filter(isRecord).map((t) => ({
+          tactic: String(t.tactic || ""),
+          example: String(t.example || ""),
+          effectiveness: String(t.effectiveness || ""),
+        }))
       : Array.isArray(raw.marketing_tactics)
-        ? (raw.marketing_tactics as CriticOutput["marketing_tactics_used"])
+        ? raw.marketing_tactics.filter(isRecord).map((t) => ({
+            tactic: String(t.tactic || ""),
+            example: String(t.example || ""),
+            effectiveness: String(t.effectiveness || ""),
+          }))
         : [],
     deception_score: extractDeceptionScore(),
     substance_score: extractSubstanceScore(),
@@ -533,24 +566,38 @@ export function coerceVerifierOutput(
   criticOutput: CriticOutput
 ): VerifierOutput {
   const mappedStatus = normalizeVerificationStatus(raw.verification_status);
-  const rawAdj =
-    typeof raw.score_adjustments === "object" && raw.score_adjustments !== null
-      ? (raw.score_adjustments as Record<string, unknown>)
-      : null;
+  const rawAdj = isRecord(raw.score_adjustments) ? raw.score_adjustments : null;
 
   return {
     verification_status: mappedStatus,
     critic_corrections: Array.isArray(raw.critic_corrections)
-      ? (raw.critic_corrections as VerifierOutput["critic_corrections"])
+      ? raw.critic_corrections.filter(isRecord).map((c) => ({
+          original_claim: String(c.original_claim || ""),
+          issue: String(c.issue || ""),
+          correction: String(c.correction || ""),
+          severity: String(c.severity || "minor"),
+        }))
       : [],
     extractor_corrections: Array.isArray(raw.extractor_corrections)
-      ? (raw.extractor_corrections as VerifierOutput["extractor_corrections"])
+      ? raw.extractor_corrections.filter(isRecord).map((c) => ({
+          original_item: String(c.original_item || ""),
+          issue: String(c.issue || ""),
+          correction: String(c.correction || ""),
+        }))
       : [],
     missed_context: Array.isArray(raw.missed_context)
-      ? (raw.missed_context as VerifierOutput["missed_context"])
+      ? raw.missed_context.filter(isRecord).map((c) => ({
+          context: String(c.context || ""),
+          impact: String(c.impact || ""),
+          source: String(c.source || ""),
+        }))
       : [],
     factual_errors: Array.isArray(raw.factual_errors)
-      ? (raw.factual_errors as VerifierOutput["factual_errors"])
+      ? raw.factual_errors.filter(isRecord).map((c) => ({
+          claim: String(c.claim || ""),
+          actual_fact: String(c.actual_fact || ""),
+          source: String(c.source || ""),
+        }))
       : [],
     score_adjustments: {
       original_deception_score: clampScore(
@@ -690,30 +737,90 @@ export function resolveFinalScores(
 }
 
 // ============================================================================
-// IN-FLIGHT JOB DEDUPLICATION & WEBHOOK RETRY POLICY
+// IN-FLIGHT JOB DEDUPLICATION, PIPELINE TIMEOUT & WEBHOOK RETRY POLICY
 // ============================================================================
+
+export const DEFAULT_IN_FLIGHT_TTL_MS = 15 * 60 * 1000; // 15 min (aligned with STUCK_JOB_THRESHOLD_MS)
+export const DEFAULT_PIPELINE_TIMEOUT_MS = 12 * 60 * 1000; // 12 min overall pipeline timeout
 
 export interface InFlightJobEntry {
   readonly videoId: string;
   readonly runGeneration?: number;
   readonly startedAt: number;
+  readonly leaseId: number;
+}
+
+export type InFlightAcquireResult =
+  | {
+      readonly outcome: "acquired";
+      readonly supersededPrevious: boolean;
+      readonly leaseId: number;
+    }
+  | {
+      readonly outcome: "duplicate_same_generation";
+      readonly existing: InFlightJobEntry;
+    }
+  | {
+      readonly outcome: "conflict_different_generation";
+      readonly existing: InFlightJobEntry;
+    };
+
+export interface InFlightJobRegistryOptions {
+  readonly ttlMs?: number;
 }
 
 export class InFlightJobRegistry {
   private readonly active = new Map<string, InFlightJobEntry>();
+  private readonly ttlMs: number;
+  private nextLeaseId = 0;
 
-  tryAcquire(videoId: string, runGeneration?: number, nowMs = Date.now()): boolean {
-    if (this.active.has(videoId)) {
-      return false;
-    }
-    this.active.set(videoId, { videoId, runGeneration, startedAt: nowMs });
-    return true;
+  constructor(options: InFlightJobRegistryOptions = {}) {
+    this.ttlMs =
+      typeof options.ttlMs === "number" && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+        ? options.ttlMs
+        : DEFAULT_IN_FLIGHT_TTL_MS;
   }
 
-  release(videoId: string, runGeneration?: number): boolean {
+  /**
+   * Generation- and TTL-aware slot acquisition:
+   *  - Empty slot -> `acquired`
+   *  - Same generation within TTL -> `duplicate_same_generation` (idempotent 200)
+   *  - Different generation within TTL -> `conflict_different_generation` (409 so Convex requeues)
+   *  - Any existing slot past TTL -> evicted and superseded (`acquired`, `supersededPrevious: true`)
+   */
+  acquire(videoId: string, runGeneration?: number, nowMs = Date.now()): InFlightAcquireResult {
+    const existing = this.active.get(videoId);
+    if (existing) {
+      const isStale = nowMs - existing.startedAt >= this.ttlMs;
+      if (!isStale) {
+        if (existing.runGeneration === runGeneration) {
+          return { outcome: "duplicate_same_generation", existing };
+        }
+        return { outcome: "conflict_different_generation", existing };
+      }
+      // Stale slot exceeded TTL -> supersede/evict
+    }
+
+    const leaseId = ++this.nextLeaseId;
+    this.active.set(videoId, { videoId, runGeneration, startedAt: nowMs, leaseId });
+    return {
+      outcome: "acquired",
+      supersededPrevious: Boolean(existing),
+      leaseId,
+    };
+  }
+
+  tryAcquire(videoId: string, runGeneration?: number, nowMs = Date.now()): boolean {
+    return this.acquire(videoId, runGeneration, nowMs).outcome === "acquired";
+  }
+
+  release(videoId: string, runGeneration?: number, leaseId?: number): boolean {
     const existing = this.active.get(videoId);
     if (!existing) return false;
-    if (runGeneration !== undefined && existing.runGeneration !== runGeneration) {
+    if (leaseId !== undefined && existing.leaseId !== leaseId) {
+      return false;
+    }
+    if (existing.runGeneration !== runGeneration) {
       return false;
     }
     return this.active.delete(videoId);
@@ -729,6 +836,51 @@ export class InFlightJobRegistry {
 
   get size(): number {
     return this.active.size;
+  }
+}
+
+export function parsePositiveTimeoutMs(raw: string | undefined, fallbackMs: number): number {
+  if (!raw) return fallbackMs;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallbackMs;
+  }
+  return Math.floor(parsed);
+}
+
+/**
+ * Bound an async pipeline execution with an overall timeout and AbortController so hung
+ * subprocesses cannot leak in-flight registry slots forever.
+ */
+export async function runWithTimeout<T>(
+  operation: (controller: AbortController) => Promise<T>,
+  timeoutMs: number,
+  label = "Analysis pipeline"
+): Promise<T> {
+  const boundedMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_PIPELINE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${boundedMs}ms`);
+      err.name = "TimeoutError";
+      controller.abort(err);
+      reject(err);
+    }, boundedMs);
+  });
+
+  const opPromise = Promise.resolve().then(() => operation(controller));
+  // Avoid unhandled rejections if the underlying operation settles after timeout wins the race
+  opPromise.catch(() => {});
+
+  try {
+    return await Promise.race([opPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }
 

@@ -36,8 +36,10 @@ function VideoPageContent() {
   const [shareState, dispatchShare] = useReducer(shareReducer, INITIAL_SHARE_STATE);
   const [retryState, dispatchRetry] = useReducer(channelBulkReducer, INITIAL_CHANNEL_BULK_STATE);
   const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareGenRef = useRef(0);
   const mountedRef = useRef(true);
   const retryGenRef = useRef(0);
+  const retryInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -67,11 +69,12 @@ function VideoPageContent() {
 
   const handleShare = async () => {
     const url = window.location.href;
-    const nextGen = shareState.requestGen + 1;
+    const nextGen = shareGenRef.current + 1;
+    shareGenRef.current = nextGen;
     try {
       await navigator.clipboard.writeText(url);
-      if (!mountedRef.current) return;
-      dispatchShare({ type: "COPIED" });
+      if (!mountedRef.current || shareGenRef.current !== nextGen) return;
+      dispatchShare({ type: "COPIED", requestGen: nextGen });
       scheduleShareReset(nextGen);
     } catch {
       try {
@@ -81,22 +84,23 @@ function VideoPageContent() {
         input.select();
         document.execCommand("copy");
         document.body.removeChild(input);
-        if (!mountedRef.current) return;
-        dispatchShare({ type: "COPIED" });
+        if (!mountedRef.current || shareGenRef.current !== nextGen) return;
+        dispatchShare({ type: "COPIED", requestGen: nextGen });
         scheduleShareReset(nextGen);
       } catch {
-        if (!mountedRef.current) return;
-        dispatchShare({ type: "FAILED" });
+        if (!mountedRef.current || shareGenRef.current !== nextGen) return;
+        dispatchShare({ type: "FAILED", requestGen: nextGen });
         scheduleShareReset(nextGen);
       }
     }
   };
 
   const handleRetry = async (videoUrl: string) => {
-    if (retryState.status === "submitting") return;
-    const nextGen = retryState.requestGen + 1;
+    if (retryInFlightRef.current || retryState.status === "submitting") return;
+    retryInFlightRef.current = true;
+    const nextGen = retryGenRef.current + 1;
     retryGenRef.current = nextGen;
-    dispatchRetry({ type: "SUBMIT_START" });
+    dispatchRetry({ type: "SUBMIT_START", requestGen: nextGen });
     try {
       await submitVideo({ url: videoUrl });
       if (!mountedRef.current || retryGenRef.current !== nextGen) return;
@@ -108,6 +112,10 @@ function VideoPageContent() {
         requestGen: nextGen,
         error: normalizeClientError(err, "Failed to retry analysis"),
       });
+    } finally {
+      if (retryGenRef.current === nextGen) {
+        retryInFlightRef.current = false;
+      }
     }
   };
 

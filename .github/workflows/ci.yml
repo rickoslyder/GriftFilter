@@ -43,8 +43,8 @@ jobs:
     name: Formal Verification — TLA+ (TLC)
     runs-on: ubuntu-latest
     env:
-      TLA_VERSION: "v1.8.0"
-      TLA_SHA256: "df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469"
+      TLA_VERSION: "v1.7.4"
+      TLA_SHA256: "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
     steps:
       - uses: actions/checkout@v4
 
@@ -68,16 +68,14 @@ jobs:
         if: steps.cache-tla.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/.cache/tla
-          curl -fsSL "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar" -o ~/.cache/tla/tla2tools.jar
-          echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools.jar" | sha256sum -c -
+          curl -fsSL "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar" -o ~/.cache/tla/tla2tools-${TLA_VERSION}.jar
+          echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools-${TLA_VERSION}.jar" | sha256sum -c -
 
       - name: Verify SHA256 of cached tla2tools.jar
-        run: echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools.jar" | sha256sum -c -
+        run: echo "${TLA_SHA256}  ${HOME}/.cache/tla/tla2tools-${TLA_VERSION}.jar" | sha256sum -c -
 
       - name: Run TLC model checks (Fixed PASS + Buggy FAIL)
-        env:
-          TLA2TOOLS_JAR: ${{ env.HOME }}/.cache/tla/tla2tools.jar
-        run: npm run verify:tla
+        run: TLA2TOOLS_JAR="${HOME}/.cache/tla/tla2tools-${TLA_VERSION}.jar" npm run verify:tla
 
   formal-lean:
     name: Formal Verification — Lean 4 (decide)
@@ -99,7 +97,8 @@ jobs:
 
       - name: Install elan & pinned Lean 4.16.0 toolchain
         run: |
-          if ! command -v lake >/dev/null 2>&1; then
+          export PATH="$HOME/.elan/bin:$PATH"
+          if [ ! -x "$HOME/.elan/bin/lake" ] && ! command -v lake >/dev/null 2>&1; then
             curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -107,6 +106,5 @@ jobs:
       - name: Check Lean table export drift
         run: npm run check:lean-drift
 
-      - name: Build & verify Lean 4 decide proofs
-        working-directory: formal/lean
-        run: lake build
+      - name: Build & verify Lean 4 decide proofs and axioms
+        run: npm run verify:lean

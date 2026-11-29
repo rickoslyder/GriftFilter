@@ -81,19 +81,44 @@ function slugify(text: string): string {
     .slice(0, 50);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
   const [activeSection, setActiveSection] = useQueryState("section", sectionParser);
 
-  const misleadingPoints = parseJsonArray<MisleadingPoint>(analysis.misleadingPoints);
-  const validNuggets = parseJsonArray<ValidNugget>(analysis.validNuggetsRaw);
-  const hardPartsSkipped = parseJsonArray<string>(analysis.hardPartsSkipped);
-  const actionPlaybook = parseJsonArray<PlaybookStep>(analysis.actionPlaybook);
-  const checklists = parseJsonArray<Checklist>(analysis.checklists);
-  const whatToIgnore = parseJsonArray<string>(analysis.whatToIgnore);
-  const verifierCorrections = parseJsonObject<VerifierCorrections & Record<string, unknown>>(
+  const misleadingPoints = parseJsonArray<unknown>(analysis.misleadingPoints).filter(
+    (item): item is MisleadingPoint => isPlainObject(item)
+  );
+  const validNuggets = parseJsonArray<unknown>(analysis.validNuggetsRaw).filter(
+    (item): item is ValidNugget => isPlainObject(item)
+  );
+  const hardPartsSkipped = parseJsonArray<unknown>(analysis.hardPartsSkipped)
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item));
+  const actionPlaybook = parseJsonArray<unknown>(analysis.actionPlaybook).filter(
+    (item): item is PlaybookStep => isPlainObject(item)
+  );
+  const checklists = parseJsonArray<unknown>(analysis.checklists).filter(
+    (item): item is Checklist => isPlainObject(item)
+  );
+  const whatToIgnore = parseJsonArray<unknown>(analysis.whatToIgnore)
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item));
+  const rawVerifierCorrections = parseJsonObject<VerifierCorrections & Record<string, unknown>>(
     analysis.verifierCorrections,
     {}
   );
+  const criticCorrections = Array.isArray(rawVerifierCorrections.critic_corrections)
+    ? rawVerifierCorrections.critic_corrections.filter((item) => isPlainObject(item))
+    : [];
+  const extractorCorrections = Array.isArray(rawVerifierCorrections.extractor_corrections)
+    ? rawVerifierCorrections.extractor_corrections.filter((item) => isPlainObject(item))
+    : [];
+  const missedContext = Array.isArray(rawVerifierCorrections.missed_context)
+    ? rawVerifierCorrections.missed_context.filter((item) => isPlainObject(item))
+    : [];
 
   const deceptionScore = clampScore(analysis.deceptionScore);
   const substanceScore = clampScore(analysis.substanceScore);
@@ -471,29 +496,33 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <div className="mt-6 space-y-4">
                   <h3 className="text-lg font-semibold">Checklists</h3>
                   {checklists.map((checklist, i) => (
-                    <Card key={i}>
-                      <CardHeader className="pb-2">
-                        <CardTitle className="text-base">{checklist.title}</CardTitle>
-                        <CardDescription>{checklist.context}</CardDescription>
-                      </CardHeader>
-                      <CardContent>
-                        <ul className="space-y-2">
-                          {checklist.items.map((item, j) => (
-                            <li key={j} className="text-sm">
-                              <label className="flex items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  id={`checklist-${i}-item-${j}`}
-                                  className="h-4 w-4 rounded border-gray-300"
-                                />
-                                <span>{item.replace(/^\[[ x]?\]\s*/, "")}</span>
-                              </label>
-                            </li>
-                          ))}
-                        </ul>
-                      </CardContent>
-                    </Card>
-                  ))}
+                      <Card key={i}>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-base">{checklist.title}</CardTitle>
+                          <CardDescription>{checklist.context}</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                          <ul className="space-y-2">
+                            {(Array.isArray(checklist.items) ? checklist.items : []).map((item, j) => (
+                              <li key={j} className="text-sm">
+                                <label className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    id={`checklist-${i}-item-${j}`}
+                                    className="h-4 w-4 rounded border-gray-300"
+                                  />
+                                  <span>
+                                    {typeof item === "string"
+                                      ? item.replace(/^\[[ x]?\]\s*/, "")
+                                      : String(item ?? "")}
+                                  </span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        </CardContent>
+                      </Card>
+                    ))}
                 </div>
               )}
             </>
@@ -585,8 +614,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             </Card>
           )}
 
-          {verifierCorrections.critic_corrections &&
-            verifierCorrections.critic_corrections.length > 0 && (
+          {criticCorrections.length > 0 && (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Critic Corrections</CardTitle>
@@ -595,7 +623,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {verifierCorrections.critic_corrections.map((correction, i) => (
+                  {criticCorrections.map((correction, i) => (
                     <div
                       key={i}
                       className={cn(
@@ -637,15 +665,14 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
               </Card>
             )}
 
-          {verifierCorrections.extractor_corrections &&
-            verifierCorrections.extractor_corrections.length > 0 && (
+          {extractorCorrections.length > 0 && (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Extractor Corrections</CardTitle>
                   <CardDescription>Adjustments to the extracted actionable content</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {verifierCorrections.extractor_corrections.map((correction, i) => (
+                  {extractorCorrections.map((correction, i) => (
                     <div
                       key={i}
                       className="rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950 p-4"
@@ -666,7 +693,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
               </Card>
             )}
 
-          {verifierCorrections.missed_context && verifierCorrections.missed_context.length > 0 && (
+          {missedContext.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Missed Context</CardTitle>
@@ -675,7 +702,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                {verifierCorrections.missed_context.map((context, i) => (
+                {missedContext.map((context, i) => (
                   <div
                     key={i}
                     className="rounded-lg border border-purple-200 bg-purple-50 dark:border-purple-900 dark:bg-purple-950 p-4"
@@ -692,12 +719,9 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
           )}
 
           {!analysis.fairTake &&
-            (!verifierCorrections.critic_corrections ||
-              verifierCorrections.critic_corrections.length === 0) &&
-            (!verifierCorrections.extractor_corrections ||
-              verifierCorrections.extractor_corrections.length === 0) &&
-            (!verifierCorrections.missed_context ||
-              verifierCorrections.missed_context.length === 0) && (
+            criticCorrections.length === 0 &&
+            extractorCorrections.length === 0 &&
+            missedContext.length === 0 && (
               <Card>
                 <CardContent className="py-8 text-center">
                   <ShieldCheck className="h-12 w-12 mx-auto text-green-500 mb-4" />

@@ -1,15 +1,29 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import {
   constantTimeEqual,
+  parseWebhookRunGeneration,
   sanitizeWebhookNuggets,
   sanitizeWebhookExtractorOutput,
 } from "./domain/analysisLifecycle";
 import { clampScore } from "./domain/scoring";
 
 const http = httpRouter();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function filterRecords(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function filterStrings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item) => item !== null && item !== undefined).map((item) => String(item))
+    : [];
+}
 
 function jsonResponse(payload: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(payload), {
@@ -52,22 +66,29 @@ http.route({
       if (typeof rawVideoId !== "string" || rawVideoId.length === 0) {
         return jsonResponse({ error: "Missing videoId" }, 400);
       }
-      const videoId = rawVideoId as Id<"videos">;
-      const runGeneration =
-        typeof body.runGeneration === "number" && Number.isFinite(body.runGeneration)
-          ? body.runGeneration
-          : undefined;
+
+      const parsedRunGen = parseWebhookRunGeneration(body);
+      if (!parsedRunGen.valid) {
+        return jsonResponse({ error: parsedRunGen.error }, 400);
+      }
+      const runGeneration = parsedRunGen.value;
       const success = Boolean(body.success);
       const errorText = typeof body.error === "string" ? body.error : undefined;
 
-      // Verify video exists
-      const video = await ctx.runQuery(internal.videos.getVideoInternal, { videoId });
-      if (!video) {
+      // Normalize and verify video ID via Convex db.normalizeId (never throw 500 on malformed IDs)
+      const resolved = await ctx.runQuery(internal.videos.resolveVideoByRawIdInternal, {
+        rawVideoId,
+      });
+      if (!resolved.validId) {
+        return jsonResponse({ error: "Invalid videoId format" }, 400);
+      }
+      if (!resolved.video) {
         return jsonResponse({ error: "Video not found" }, 404);
       }
+      const { videoId, video } = resolved;
 
       const criticOutput =
-        body.criticOutput && typeof body.criticOutput === "object"
+        body.criticOutput && typeof body.criticOutput === "object" && !Array.isArray(body.criticOutput)
           ? (body.criticOutput as Record<string, unknown>)
           : null;
 
@@ -92,11 +113,15 @@ http.route({
       }
 
       const extractorOutput =
-        body.extractorOutput && typeof body.extractorOutput === "object"
+        body.extractorOutput &&
+        typeof body.extractorOutput === "object" &&
+        !Array.isArray(body.extractorOutput)
           ? (body.extractorOutput as Record<string, unknown>)
           : null;
       const verifierOutput =
-        body.verifierOutput && typeof body.verifierOutput === "object"
+        body.verifierOutput &&
+        typeof body.verifierOutput === "object" &&
+        !Array.isArray(body.verifierOutput)
           ? (body.verifierOutput as Record<string, unknown>)
           : null;
 
@@ -135,23 +160,9 @@ http.route({
       const sanitizedNuggets = sanitizeWebhookNuggets(
         Array.isArray(criticOutput.valid_nuggets) ? criticOutput.valid_nuggets : []
       );
-      const sanitizedExtractorOutput = sanitizeWebhookExtractorOutput(
-        extractorOutput as {
-          tools_mentioned?: ReadonlyArray<{
-            tool?: unknown;
-            purpose?: unknown;
-            alternatives?: unknown;
-            pricing?: unknown;
-          }>;
-          key_principles?: ReadonlyArray<{
-            principle?: unknown;
-            explanation?: unknown;
-            application?: unknown;
-          }>;
-        } | null
-      );
+      const sanitizedExtractorOutput = sanitizeWebhookExtractorOutput(extractorOutput);
 
-      // Single atomic commit: analysis + nuggets + job/video completion + channel metrics
+      // Single atomic commit: analysis + nuggets + job/video completion (+ scheduled channel metrics)
       const commitResult = await ctx.runMutation(
         internal.analysisJobs.completeAnalysisRun,
         {
@@ -161,15 +172,9 @@ http.route({
             typeof criticOutput.overall_take === "string"
               ? criticOutput.overall_take
               : "No assessment provided",
-          misleadingPoints: JSON.stringify(
-            Array.isArray(criticOutput.misleading_points) ? criticOutput.misleading_points : []
-          ),
-          validNuggetsRaw: JSON.stringify(
-            Array.isArray(criticOutput.valid_nuggets) ? criticOutput.valid_nuggets : []
-          ),
-          hardPartsSkipped: JSON.stringify(
-            Array.isArray(criticOutput.hard_parts_skipped) ? criticOutput.hard_parts_skipped : []
-          ),
+          misleadingPoints: JSON.stringify(filterRecords(criticOutput.misleading_points)),
+          validNuggetsRaw: JSON.stringify(filterRecords(criticOutput.valid_nuggets)),
+          hardPartsSkipped: JSON.stringify(filterStrings(criticOutput.hard_parts_skipped)),
           deceptionScore: finalDeceptionScore,
           substanceScore: finalSubstanceScore,
           noveltyScore: rawNovelty !== undefined ? clampScore(rawNovelty) : undefined,
@@ -179,22 +184,22 @@ http.route({
               ? criticOutput.marketing_to_instruction_ratio
               : undefined,
           actionPlaybook: extractorOutput
-            ? JSON.stringify(extractorOutput.action_playbook ?? [])
+            ? JSON.stringify(filterRecords(extractorOutput.action_playbook))
             : undefined,
           checklists: extractorOutput
-            ? JSON.stringify(extractorOutput.checklists ?? [])
+            ? JSON.stringify(filterRecords(extractorOutput.checklists))
             : undefined,
           templates: extractorOutput
-            ? JSON.stringify(extractorOutput.templates ?? [])
+            ? JSON.stringify(filterRecords(extractorOutput.templates))
             : undefined,
           whatToIgnore: extractorOutput
-            ? JSON.stringify(extractorOutput.what_to_ignore ?? [])
+            ? JSON.stringify(filterStrings(extractorOutput.what_to_ignore))
             : undefined,
           verifierCorrections: verifierOutput
             ? JSON.stringify({
-                critic_corrections: verifierOutput.critic_corrections ?? [],
-                extractor_corrections: verifierOutput.extractor_corrections ?? [],
-                missed_context: verifierOutput.missed_context ?? [],
+                critic_corrections: filterRecords(verifierOutput.critic_corrections),
+                extractor_corrections: filterRecords(verifierOutput.extractor_corrections),
+                missed_context: filterRecords(verifierOutput.missed_context),
               })
             : undefined,
           fairTake:
@@ -239,7 +244,6 @@ http.route({
       return jsonResponse(
         {
           error: "Internal server error",
-          details: errorMessage,
         },
         500
       );

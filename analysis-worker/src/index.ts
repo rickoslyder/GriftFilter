@@ -1,12 +1,26 @@
 import express from "express";
 import { z } from "zod";
 import { runAnalysisPipeline } from "./analyze.js";
-import { InFlightJobRegistry, deliverWebhookWithRetry } from "./core.js";
+import {
+  DEFAULT_IN_FLIGHT_TTL_MS,
+  DEFAULT_PIPELINE_TIMEOUT_MS,
+  InFlightJobRegistry,
+  deliverWebhookWithRetry,
+  parsePositiveTimeoutMs,
+} from "./core.js";
 
 const app = express();
 app.use(express.json({ limit: "10mb" }));
 
 const PORT = process.env.PORT || 3001;
+const IN_FLIGHT_TTL_MS = parsePositiveTimeoutMs(
+  process.env.IN_FLIGHT_TTL_MS,
+  DEFAULT_IN_FLIGHT_TTL_MS
+);
+const PIPELINE_TIMEOUT_MS = parsePositiveTimeoutMs(
+  process.env.ANALYSIS_PIPELINE_TIMEOUT_MS,
+  DEFAULT_PIPELINE_TIMEOUT_MS
+);
 
 const AnalysisRequestSchema = z.object({
   videoId: z.string().min(1),
@@ -25,7 +39,7 @@ const AsyncAnalysisRequestSchema = z.object({
 });
 
 // Unified in-flight deduplication registry shared across sync and async routes
-const inFlightJobs = new InFlightJobRegistry();
+const inFlightJobs = new InFlightJobRegistry({ ttlMs: IN_FLIGHT_TTL_MS });
 
 app.get("/health", (_req, res) => {
   res.json({
@@ -48,7 +62,8 @@ app.post("/analyze", async (req, res) => {
 
   const { videoId, title, transcript, skipVerifier } = parsed.data;
 
-  if (!inFlightJobs.tryAcquire(videoId)) {
+  const acquisition = inFlightJobs.acquire(videoId);
+  if (acquisition.outcome !== "acquired") {
     return res.status(409).json({
       success: false,
       error: "Analysis already in progress for this video",
@@ -65,6 +80,7 @@ app.post("/analyze", async (req, res) => {
       title,
       transcript,
       skipVerifier,
+      timeoutMs: PIPELINE_TIMEOUT_MS,
     });
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -81,7 +97,7 @@ app.post("/analyze", async (req, res) => {
       error: error instanceof Error ? error.message : "Unknown error",
     });
   } finally {
-    inFlightJobs.release(videoId);
+    inFlightJobs.release(videoId, undefined, acquisition.leaseId);
   }
 });
 
@@ -98,13 +114,34 @@ app.post("/analyze-async", async (req, res) => {
 
   const { videoId, title, transcript, skipVerifier, webhookUrl, runGeneration } = parsed.data;
 
-  if (!inFlightJobs.tryAcquire(videoId, runGeneration)) {
-    console.log(`[Worker] Job already in progress for: ${videoId}`);
-    return res.json({
+  const acquisition = inFlightJobs.acquire(videoId, runGeneration);
+  if (acquisition.outcome === "duplicate_same_generation") {
+    console.log(
+      `[Worker] Duplicate dispatch for ${videoId} (gen=${runGeneration ?? "legacy"}) - already in progress`
+    );
+    return res.status(200).json({
       accepted: true,
       message: "Job already in progress",
       videoId,
     });
+  }
+
+  if (acquisition.outcome === "conflict_different_generation") {
+    console.warn(
+      `[Worker] Rejecting gen=${runGeneration ?? "legacy"} for ${videoId}: ` +
+        `previous gen=${acquisition.existing.runGeneration ?? "legacy"} still in progress`
+    );
+    return res.status(409).json({
+      accepted: false,
+      error: "Previous run generation still in progress",
+      videoId,
+    });
+  }
+
+  if (acquisition.supersededPrevious) {
+    console.warn(
+      `[Worker] Superseded stale in-flight slot for ${videoId} with gen=${runGeneration ?? "legacy"}`
+    );
   }
 
   console.log(
@@ -129,6 +166,7 @@ app.post("/analyze-async", async (req, res) => {
       title,
       transcript,
       skipVerifier,
+      timeoutMs: PIPELINE_TIMEOUT_MS,
     });
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -175,7 +213,7 @@ app.post("/analyze-async", async (req, res) => {
       );
     }
   } finally {
-    inFlightJobs.release(videoId, runGeneration);
+    inFlightJobs.release(videoId, runGeneration, acquisition.leaseId);
   }
 });
 

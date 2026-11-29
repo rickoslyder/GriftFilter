@@ -92,23 +92,26 @@ describe("UI State Machines: Error Normalization & No-User-Stuck Views", () => {
     assert.equal(isChannelJobActive({ status: "completed" }), false);
   });
 
-  it("prevents double-submit and drops stale responses in videoSubmitReducer", () => {
+  it("prevents double-submit, supports explicit ref requestGen, and resets cleanly on pageshow", () => {
     let state = INITIAL_VIDEO_SUBMIT_STATE;
+    let genRef = 0;
+
     state = videoSubmitReducer(state, { type: "EDIT_URL", url: "bad-url" });
-    state = videoSubmitReducer(state, { type: "SUBMIT_BEGIN" });
+    state = videoSubmitReducer(state, { type: "SUBMIT_BEGIN", requestGen: ++genRef });
     assert.equal(state.status, "validation_error");
 
     // Editing clears validation error
     state = videoSubmitReducer(state, { type: "EDIT_URL", url: "dQw4w9WgXcQ" });
     assert.equal(state.status, "idle");
 
-    state = videoSubmitReducer(state, { type: "SUBMIT_BEGIN" });
+    const gen1 = ++genRef;
+    state = videoSubmitReducer(state, { type: "SUBMIT_BEGIN", requestGen: gen1 });
     assert.equal(state.status, "submitting");
     assert.equal(isVideoSubmitBusy(state), true);
-    const gen1 = state.requestGen;
+    assert.equal(state.requestGen, gen1);
 
     // Duplicate submit while busy is ignored (no requestGen bump)
-    const dup = videoSubmitReducer(state, { type: "SUBMIT_BEGIN" });
+    const dup = videoSubmitReducer(state, { type: "SUBMIT_BEGIN", requestGen: gen1 + 1 });
     assert.equal(dup.requestGen, gen1);
 
     // Stale error from wrong gen is ignored
@@ -126,18 +129,72 @@ describe("UI State Machines: Error Normalization & No-User-Stuck Views", () => {
       videoId: "vid_123",
     });
     assert.equal(ok.status, "redirecting");
+
+    // bfcache pageshow restore resets redirecting state cleanly to idle with monotonic gen
+    const resetGen = ++genRef;
+    const restored = videoSubmitReducer(ok, { type: "RESET", requestGen: resetGen });
+    assert.equal(restored.status, "idle");
+    assert.equal(restored.requestGen, resetGen);
+    assert.equal(isVideoSubmitBusy(restored), false);
   });
 
-  it("keeps shareReducer timer resets isolated by monotonic requestGen", () => {
+  it("keeps shareReducer timer resets synchronized across rapid same-tick clicks via ref requestGen", () => {
     let s = INITIAL_SHARE_STATE;
-    s = shareReducer(s, { type: "COPIED" }); // gen 1
-    s = shareReducer(s, { type: "COPIED" }); // gen 2
-    // Timer for gen 1 fires late -> must NOT clear gen 2's copied state
-    s = shareReducer(s, { type: "RESET", requestGen: 1 });
+    let genRef = 0;
+    const g1 = ++genRef; // 1
+    const g2 = ++genRef; // 2 (rapid second click before first re-render!)
+    s = shareReducer(s, { type: "COPIED", requestGen: g1 });
+    s = shareReducer(s, { type: "COPIED", requestGen: g2 });
+    assert.equal(s.requestGen, g2);
+
+    // Out-of-order late COPIED from g1 must NOT regress state or break g2's timer
+    s = shareReducer(s, { type: "COPIED", requestGen: g1 });
+    assert.equal(s.requestGen, g2);
+
+    // Timer for g1 fires late -> must NOT clear g2's copied state
+    s = shareReducer(s, { type: "RESET", requestGen: g1 });
     assert.equal(s.status, "copied");
-    // Timer for gen 2 fires -> resets cleanly to idle
-    s = shareReducer(s, { type: "RESET", requestGen: 2 });
+
+    // Timer for g2 fires -> resets cleanly to idle (never stranded in "Copied!")
+    s = shareReducer(s, { type: "RESET", requestGen: g2 });
     assert.equal(s.status, "idle");
+  });
+
+  it("keeps SearchPage synchronized across same-tick rapid searches and retries executedQuery after draft edit", () => {
+    let state = createInitialSearchState<string>();
+    let genRef = 0;
+
+    // Rapid same-tick searches using single ref source of truth (no stale state.requestGen + 1 desync!)
+    state = searchReducer(state, { type: "SET_DRAFT", draftQuery: "alpha" });
+    const g1 = ++genRef;
+    const g2 = ++genRef;
+    state = searchReducer(state, { type: "START_SEARCH", requestGen: g1, query: "alpha" });
+    state = searchReducer(state, { type: "START_SEARCH", requestGen: g2, query: "beta" });
+    assert.equal(state.status, "searching");
+    assert.equal(state.requestGen, g2);
+    assert.equal(state.executedQuery, "beta");
+
+    // g1 resolves late -> dropped; g2 fails -> transitions cleanly to error (never stranded in "searching"!)
+    state = searchReducer(state, { type: "SEARCH_RESOLVED", requestGen: g1, results: ["stale"] });
+    assert.equal(state.status, "searching");
+    state = searchReducer(state, { type: "SEARCH_FAILED", requestGen: g2, error: "Network error" });
+    assert.equal(state.status, "error");
+    assert.equal(state.executedQuery, "beta");
+
+    // User clears input via Backspace (draftQuery = ""), then clicks Retry passing executedQuery
+    state = searchReducer(state, { type: "SET_DRAFT", draftQuery: "" });
+    assert.equal(state.status, "error");
+    const g3 = ++genRef;
+    state = searchReducer(state, {
+      type: "START_SEARCH",
+      requestGen: g3,
+      query: state.executedQuery,
+    });
+    assert.equal(state.status, "searching");
+    assert.equal(state.executedQuery, "beta");
+    state = searchReducer(state, { type: "SEARCH_RESOLVED", requestGen: g3, results: ["beta-hit"] });
+    assert.equal(state.status, "success");
+    assert.equal(state.executedQuery, "beta");
   });
 });
 
@@ -158,6 +215,7 @@ describe("Chaos & Property Simulation: Out-of-Order, Abort, 5xx, HTML & Malforme
     }
 
     let state: SearchState<MockResult> = createInitialSearchState<MockResult>();
+    let genRef = 0;
     const inFlight: PendingFlight[] = [];
     let resolvedApplied = 0;
     let staleDropped = 0;
@@ -172,7 +230,8 @@ describe("Chaos & Property Simulation: Out-of-Order, Abort, 5xx, HTML & Malforme
       } else if (roll < 0.54) {
         // User submits search
         const prevGen = state.requestGen;
-        state = searchReducer(state, { type: "START_SEARCH" });
+        const nextGen = ++genRef;
+        state = searchReducer(state, { type: "START_SEARCH", requestGen: nextGen });
         if (state.requestGen > prevGen && state.status === "searching") {
           const outcomeRoll = rng();
           const outcome: PendingFlight["outcome"] =
@@ -235,7 +294,7 @@ describe("Chaos & Property Simulation: Out-of-Order, Abort, 5xx, HTML & Malforme
         else staleDropped++;
       } else {
         // User clicks Clear
-        state = searchReducer(state, { type: "CLEAR" });
+        state = searchReducer(state, { type: "CLEAR", requestGen: ++genRef });
       }
 
       // INVARIANT 1: Results ALWAYS match executedQuery (never stale out-of-order data)
@@ -253,7 +312,7 @@ describe("Chaos & Property Simulation: Out-of-Order, Abort, 5xx, HTML & Malforme
       }
 
       // INVARIANT 3: User can ALWAYS recover to idle via CLEAR (never stuck!)
-      const recovered = searchReducer(state, { type: "CLEAR" });
+      const recovered = searchReducer(state, { type: "CLEAR", requestGen: state.requestGen + 1 });
       assert.equal(recovered.status, "idle");
     }
 
@@ -264,13 +323,15 @@ describe("Chaos & Property Simulation: Out-of-Order, Abort, 5xx, HTML & Malforme
   it("channelBulkReducer never gets stuck across 200 randomized submit/fail/stale sequences", () => {
     const rng = createRng(991177);
     let state = INITIAL_CHANNEL_BULK_STATE;
+    let genRef = 0;
     const pendingGens: number[] = [];
 
     for (let i = 0; i < 200; i++) {
       const r = rng();
       if (r < 0.35) {
         const before = state.requestGen;
-        state = channelBulkReducer(state, { type: "SUBMIT_START" });
+        const nextGen = ++genRef;
+        state = channelBulkReducer(state, { type: "SUBMIT_START", requestGen: nextGen });
         if (state.requestGen > before) {
           pendingGens.push(state.requestGen);
         }

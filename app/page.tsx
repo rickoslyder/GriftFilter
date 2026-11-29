@@ -22,11 +22,22 @@ function HomePageContent() {
   const [submitState, dispatch] = useReducer(videoSubmitReducer, INITIAL_VIDEO_SUBMIT_STATE);
   const mountedRef = useRef(true);
   const activeGenRef = useRef(0);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        inFlightRef.current = false;
+        const nextGen = activeGenRef.current + 1;
+        activeGenRef.current = nextGen;
+        dispatch({ type: "RESET", requestGen: nextGen });
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener("pageshow", handlePageShow);
     };
   }, []);
 
@@ -56,22 +67,25 @@ function HomePageContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
 
     const candidateUrl = submitState.url.trim();
     const ytId = extractYouTubeId(candidateUrl);
-    dispatch({ type: "SUBMIT_BEGIN" });
+    const gen = activeGenRef.current + 1;
+    activeGenRef.current = gen;
+    dispatch({ type: "SUBMIT_BEGIN", requestGen: gen });
     if (!ytId) return;
 
-    const gen = submitState.requestGen + 1;
-    activeGenRef.current = gen;
-
+    inFlightRef.current = true;
     try {
       const result = await submitVideo({ url: candidateUrl });
       if (!mountedRef.current || activeGenRef.current !== gen) return;
       dispatch({ type: "SUBMIT_SUCCEEDED", requestGen: gen, videoId: result.videoId });
       window.location.href = `/video/${result.videoId}`;
     } catch (err) {
+      if (activeGenRef.current === gen) {
+        inFlightRef.current = false;
+      }
       if (!mountedRef.current || activeGenRef.current !== gen) return;
       dispatch({
         type: "SUBMIT_FAILED",

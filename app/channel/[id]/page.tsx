@@ -26,6 +26,7 @@ export default function ChannelPage() {
   const [bulkState, dispatchBulk] = useReducer(channelBulkReducer, INITIAL_CHANNEL_BULK_STATE);
   const mountedRef = useRef(true);
   const activeGenRef = useRef(0);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -56,11 +57,12 @@ export default function ChannelPage() {
   const isSubmitting = bulkState.status === "submitting";
 
   const handleBulkAnalysis = async () => {
-    if (view.kind !== "ready" || isSubmitting || isJobActive) return;
+    if (view.kind !== "ready" || inFlightRef.current || isSubmitting || isJobActive) return;
 
-    const nextGen = bulkState.requestGen + 1;
+    inFlightRef.current = true;
+    const nextGen = activeGenRef.current + 1;
     activeGenRef.current = nextGen;
-    dispatchBulk({ type: "SUBMIT_START" });
+    dispatchBulk({ type: "SUBMIT_START", requestGen: nextGen });
 
     try {
       const result = await submitChannelJob({
@@ -89,6 +91,10 @@ export default function ChannelPage() {
         requestGen: nextGen,
         error: normalizeClientError(err, "Failed to start channel analysis"),
       });
+    } finally {
+      if (activeGenRef.current === nextGen) {
+        inFlightRef.current = false;
+      }
     }
   };
 

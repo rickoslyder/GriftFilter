@@ -51,11 +51,29 @@ const nonOwnerJobWrites = [];
 for (const file of walkFiles(path.join(REPO_ROOT, "convex"), [".ts"])) {
   if (rel(file) === "convex/analysisJobs.ts" || rel(file) === "convex/schema.ts") continue;
   const content = fs.readFileSync(file, "utf8");
+  const hasDbWrite = /\.db\.(patch|replace|delete)\(/.test(content);
   if (/\.insert\(\s*["']analysisJobs["']/.test(content)) {
     nonOwnerJobWrites.push(`${rel(file)} inserts directly into analysisJobs`);
   }
-  if (/\.query\(\s*["']analysisJobs["']/.test(content) && /\.patch\(/.test(content)) {
-    nonOwnerJobWrites.push(`${rel(file)} queries and patches analysisJobs directly`);
+  if (/\.query\(\s*["']analysisJobs["']/.test(content) && hasDbWrite) {
+    nonOwnerJobWrites.push(`${rel(file)} queries and mutates analysisJobs directly`);
+  }
+  if (
+    /(?:v\.id\(\s*["']analysisJobs["']\s*\)|Id<\s*["']analysisJobs["']\s*>|normalizeId\(\s*["']analysisJobs["'])/.test(
+      content
+    ) &&
+    hasDbWrite
+  ) {
+    nonOwnerJobWrites.push(`${rel(file)} mutates analysisJobs by ID outside convex/analysisJobs.ts`);
+  }
+  if (
+    rel(file) !== "convex/channelJobs.ts" &&
+    ((/ctx\.db\.get\(\s*(?:args\.)?(?:analysisJobId|jobId)\b/.test(content) && hasDbWrite) ||
+      /ctx\.db\.(?:patch|replace|delete)\(\s*(?:args\.)?(?:analysisJobId|jobId)\b/.test(content))
+  ) {
+    nonOwnerJobWrites.push(
+      `${rel(file)} reads/mutates jobId directly outside convex/analysisJobs.ts`
+    );
   }
 }
 stats.nonOwnerJobWrites = nonOwnerJobWrites.length;
@@ -149,11 +167,154 @@ if (/^(?:export\s+)?let\s+captured/m.test(workerToolsContent)) {
   failures.push(`[Concurrency] analysis-worker/src/analysis-tools.ts declares module-global 'let captured*' state`);
 }
 
-const workerIndexPath = path.join(REPO_ROOT, "analysis-worker", "src", "index.ts");
-const workerIndexContent = fs.readFileSync(workerIndexPath, "utf8");
-if (/webhookSecret\?\.substring|starts with:/.test(workerIndexContent)) {
-  failures.push(`[Security] analysis-worker/src/index.ts logs WEBHOOK_SECRET prefix`);
+/**
+ * Extract argument lists from console.*(...) and process.std*.write(...) calls using
+ * string/comment-aware paren balancing, returning only non-literal code expressions
+ * (including ${...} template interpolations) so secret variable/env logging is caught
+ * without false positives on static messages like "WEBHOOK_SECRET not configured".
+ */
+function extractLogCodeExpressions(source) {
+  const expressions = [];
+  const callRe = /\b(?:console\.(?:log|info|warn|error|debug)|process\.(?:stdout|stderr)\.write)\s*\(/g;
+  let match;
+  while ((match = callRe.exec(source)) !== null) {
+    let i = match.index + match[0].length;
+    let depth = 1;
+    let exprBuf = "";
+    let state = "code"; // "code" | "sq" | "dq" | "tpl" | "line_comment" | "block_comment"
+    let tplBraceDepth = 0;
+    const tplStack = [];
+
+    while (i < source.length && depth > 0) {
+      const ch = source[i];
+      const next = source[i + 1];
+
+      if (state === "line_comment") {
+        if (ch === "\n") state = "code";
+        i++;
+        continue;
+      }
+      if (state === "block_comment") {
+        if (ch === "*" && next === "/") {
+          state = "code";
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      if (state === "sq") {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === "'") state = "code";
+        i++;
+        continue;
+      }
+      if (state === "dq") {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') state = "code";
+        i++;
+        continue;
+      }
+      if (state === "tpl") {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === "`") {
+          state = "code";
+          i++;
+          continue;
+        }
+        if (ch === "$" && next === "{") {
+          tplStack.push(tplBraceDepth);
+          tplBraceDepth = 1;
+          state = "code";
+          exprBuf += " ";
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+
+      // state === "code"
+      if (ch === "/" && next === "/") {
+        state = "line_comment";
+        i += 2;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        state = "block_comment";
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        state = "sq";
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        state = "dq";
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        state = "tpl";
+        i++;
+        continue;
+      }
+      if (tplStack.length > 0) {
+        if (ch === "{") {
+          tplBraceDepth++;
+        } else if (ch === "}") {
+          tplBraceDepth--;
+          if (tplBraceDepth === 0) {
+            tplBraceDepth = tplStack.pop();
+            state = "tpl";
+            exprBuf += " ";
+            i++;
+            continue;
+          }
+        }
+      }
+      if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+        if (depth === 0) break;
+      }
+      exprBuf += ch;
+      i++;
+    }
+    expressions.push(exprBuf);
+  }
+  return expressions;
 }
+
+const SENSITIVE_LOG_EXPR_RE =
+  /\b(?:[A-Za-z0-9_]*(?:secret|apiKey|api_key|password|passwd|authHeader|authorization)[A-Za-z0-9_]*|accessToken|authToken|bearerToken|WEBHOOK_SECRET|ANTHROPIC_API_KEY|OPENAI_API_KEY)\b/i;
+
+let workerSecretLogViolations = 0;
+for (const file of walkFiles(path.join(REPO_ROOT, "analysis-worker", "src"), [".ts"])) {
+  const content = fs.readFileSync(file, "utf8");
+  if (/webhookSecret\??\.(?:substring|slice|substr|charAt|at)|starts with:/i.test(content)) {
+    workerSecretLogViolations++;
+    failures.push(`[Security] ${rel(file)} slices or logs secret prefix`);
+  }
+  for (const logExpr of extractLogCodeExpressions(content)) {
+    if (SENSITIVE_LOG_EXPR_RE.test(logExpr)) {
+      workerSecretLogViolations++;
+      failures.push(`[Security] ${rel(file)} logs sensitive secret/credential expression`);
+    }
+  }
+}
+stats.workerSecretLogViolations = workerSecretLogViolations;
 
 // ---------------------------------------------------------------------------
 // 5. Worker <-> Convex contract parity
@@ -213,30 +374,34 @@ for (const tlaFile of tlaFiles) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Lean 4 zero-sorry & export drift check
+// 7. Lean 4 zero-sorry, no native_decide/unsafe & export drift check
 // ---------------------------------------------------------------------------
 const leanDir = path.join(REPO_ROOT, "formal", "lean");
 const leanFiles = walkFiles(leanDir, [".lean"]).filter(
   (f) => path.basename(f) !== "lakefile.lean"
 );
 stats.leanFiles = leanFiles.length;
-let sorryCount = 0;
+let disallowedLeanConstructs = 0;
 let theoremCount = 0;
 for (const leanFile of leanFiles) {
   const content = fs.readFileSync(leanFile, "utf8");
-  const withoutLineComments = content.replace(/--.*$/gm, "");
-  const sorryMatches = withoutLineComments.match(/\b(sorry|admit|axiom)\b/g);
-  if (sorryMatches) {
-    sorryCount += sorryMatches.length;
-    failures.push(`[Lean] Disallowed proof hole (${sorryMatches.join(", ")}) in ${rel(leanFile)}`);
+  const withoutComments = content.replace(/\/-[\s\S]*?-\//g, "").replace(/--.*$/gm, "");
+  const badMatches = withoutComments.match(
+    /\b(sorry|admit|axiom|native_decide|unsafe|implemented_by|extern)\b/g
+  );
+  if (badMatches) {
+    disallowedLeanConstructs += badMatches.length;
+    failures.push(
+      `[Lean] Disallowed proof hole or unsafe construct (${badMatches.join(", ")}) in ${rel(leanFile)}`
+    );
   }
-  const theoremMatches = withoutLineComments.match(/\btheorem\s+[A-Za-z0-9_]+/g);
+  const theoremMatches = withoutComments.match(/\btheorem\s+[A-Za-z0-9_]+/g);
   if (theoremMatches) {
     theoremCount += theoremMatches.length;
   }
 }
 stats.leanTheorems = theoremCount;
-stats.leanSorryCount = sorryCount;
+stats.leanDisallowedConstructs = disallowedLeanConstructs;
 
 try {
   execFileSync(

@@ -148,6 +148,18 @@ export const getVideoInternal = internalQuery({
   },
 });
 
+export const resolveVideoByRawIdInternal = internalQuery({
+  args: { rawVideoId: v.string() },
+  handler: async (ctx, args) => {
+    const videoId = ctx.db.normalizeId("videos", args.rawVideoId);
+    if (!videoId) {
+      return { validId: false as const };
+    }
+    const video = await ctx.db.get(videoId);
+    return { validId: true as const, videoId, video };
+  },
+});
+
 export const updateVideoStatus = internalMutation({
   args: {
     videoId: v.id("videos"),

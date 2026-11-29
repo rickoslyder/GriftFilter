@@ -10,6 +10,8 @@ import {
   parseMarkdownVerifier,
   resolveFinalScores,
   InFlightJobRegistry,
+  runWithTimeout,
+  parsePositiveTimeoutMs,
   classifyWebhookHttpStatus,
   computeRetryBackoffMs,
   deliverWebhookWithRetry,
@@ -47,6 +49,58 @@ describe("Worker Core: JSON Extraction & Coercion Bug Fixes", () => {
     const fenced = "```json\n{\"verification_status\": \"passed_with_corrections\"}\n```";
     const parsedFenced = extractJson<{ verification_status: string }>(fenced, "Verifier");
     assert.equal(parsedFenced.verification_status, "passed_with_corrections");
+  });
+
+  it("rejects fenced non-object JSON (null/array/primitive) and falls back to valid object", () => {
+    const fencedNullThenObj =
+      '```json\nnull\n```\nActual output:\n{"deception_score": 31, "substance_score": 82}';
+    const res1 = extractJson<{ deception_score: number; substance_score: number }>(
+      fencedNullThenObj,
+      "Critic"
+    );
+    assert.equal(res1.deception_score, 31);
+    assert.equal(res1.substance_score, 82);
+
+    const fencedArrayThenObj =
+      '```json\n[1, 2, 3]\n```\n```json\n{"verification_status": "passed"}\n```';
+    const res2 = extractJson<{ verification_status: string }>(fencedArrayThenObj, "Verifier");
+    assert.equal(res2.verification_status, "passed");
+
+    assert.throws(() => extractJson("```json\nnull\n```", "Critic"), /did not produce valid JSON/);
+    assert.throws(() => extractJson("```json\n[1,2]\n```", "Critic"), /did not produce valid JSON/);
+    assert.throws(() => extractJson("```json\n42\n```", "Critic"), /did not produce valid JSON/);
+  });
+
+  it("handles [null] and non-object elements safely inside coerceCriticOutput & coerceVerifierOutput", () => {
+    const critic = coerceCriticOutput({
+      overall_take: "Mixed",
+      deception_score: 50,
+      valid_nuggets: [null, 123, ["arr"], { insight: "Real insight", quote: "Q", confidence: 0.9 }],
+      misleading_points: [null, "bad", { claim: "Fake", quote: "Q", why_misleading: "W", severity: "major" }],
+      hard_parts_skipped: [null, undefined, "Consistency"],
+      marketing_tactics_used: [null, { tactic: "FOMO", example: "Act now", effectiveness: "high" }],
+    });
+    assert.equal(critic.valid_nuggets.length, 1);
+    assert.equal(critic.valid_nuggets[0].insight, "Real insight");
+    assert.equal(critic.misleading_points.length, 1);
+    assert.equal(critic.misleading_points[0].claim, "Fake");
+    assert.deepEqual(critic.hard_parts_skipped, ["Consistency"]);
+    assert.equal(critic.marketing_tactics_used.length, 1);
+
+    const verifier = coerceVerifierOutput(
+      {
+        verification_status: "passed_with_corrections",
+        critic_corrections: [null, { original_claim: "A", issue: "B", correction: "C", severity: "minor" }],
+        extractor_corrections: [null, 42],
+        missed_context: [null],
+        factual_errors: [null],
+      },
+      critic
+    );
+    assert.equal(verifier.critic_corrections.length, 1);
+    assert.equal(verifier.extractor_corrections.length, 0);
+    assert.equal(verifier.missed_context.length, 0);
+    assert.equal(verifier.factual_errors.length, 0);
   });
 
   it("correctly classifies passed_with_corrections instead of shadowing with passed (B-03 fix)", () => {
@@ -169,19 +223,79 @@ describe("Worker Concurrency: Isolated Per-Invocation Capture Sessions (B-01 fix
     }
   });
 
-  it("deduplicates concurrent video jobs in InFlightJobRegistry with generation-aware release", () => {
-    const reg = new InFlightJobRegistry();
-    assert.equal(reg.tryAcquire("vid1", 1), true);
-    assert.equal(reg.tryAcquire("vid1", 2), false);
+  it("distinguishes same-gen duplicates, different-gen 409 conflicts, TTL superseding & lease release", () => {
+    const reg = new InFlightJobRegistry({ ttlMs: 10_000 });
+
+    // Initial acquisition for gen 1 at t=1000
+    const acq1 = reg.acquire("vid1", 1, 1000);
+    assert.equal(acq1.outcome, "acquired");
+    if (acq1.outcome !== "acquired") throw new Error("Expected acquired");
+    assert.equal(acq1.supersededPrevious, false);
+
+    // Same-generation duplicate within TTL -> idempotent duplicate_same_generation (200)
+    const dup1 = reg.acquire("vid1", 1, 2000);
+    assert.equal(dup1.outcome, "duplicate_same_generation");
+
+    // Newer generation while gen 1 is still fresh -> conflict_different_generation (409, NOT 200!)
+    const conflict2 = reg.acquire("vid1", 2, 5000);
+    assert.equal(conflict2.outcome, "conflict_different_generation");
     assert.equal(reg.size, 1);
 
-    // Mismatched generation cannot release active lock
+    // Mismatched generation or undefined cannot release gen 1's active lock
     assert.equal(reg.release("vid1", 99), false);
+    assert.equal(reg.release("vid1", undefined), false);
     assert.equal(reg.isActive("vid1"), true);
 
-    assert.equal(reg.release("vid1", 1), true);
+    // Once gen 1 exceeds TTL (t=11000 >= 1000+10000), gen 2 supersedes/evicts it
+    const acq2 = reg.acquire("vid1", 2, 11_000);
+    assert.equal(acq2.outcome, "acquired");
+    if (acq2.outcome !== "acquired") throw new Error("Expected superseded acquisition");
+    assert.equal(acq2.supersededPrevious, true);
+    assert.equal(reg.get("vid1")?.runGeneration, 2);
+
+    // Superseded gen 1's late finally-block release MUST NOT evict gen 2
+    assert.equal(reg.release("vid1", 1, acq1.leaseId), false);
+    assert.equal(reg.isActive("vid1"), true);
+
+    // Gen 2 releases cleanly with matching gen & leaseId
+    assert.equal(reg.release("vid1", 2, acq2.leaseId), true);
     assert.equal(reg.size, 0);
-    assert.equal(reg.tryAcquire("vid1", 2), true);
+
+    // Legacy undefined-gen lease isolation across TTL superseding
+    const sync1 = reg.acquire("vid2", undefined, 1000);
+    assert.equal(sync1.outcome, "acquired");
+    if (sync1.outcome !== "acquired") throw new Error("Expected acquired");
+    const sync2 = reg.acquire("vid2", undefined, 12_000);
+    assert.equal(sync2.outcome, "acquired");
+    if (sync2.outcome !== "acquired") throw new Error("Expected acquired");
+    assert.equal(reg.release("vid2", undefined, sync1.leaseId), false);
+    assert.equal(reg.release("vid2", undefined, sync2.leaseId), true);
+  });
+
+  it("bounds hung pipeline executions with runWithTimeout and aborts controller", async () => {
+    assert.equal(parsePositiveTimeoutMs("5000", 1000), 5000);
+    assert.equal(parsePositiveTimeoutMs("-5", 1000), 1000);
+    assert.equal(parsePositiveTimeoutMs("abc", 1000), 1000);
+
+    const fast = await runWithTimeout(async () => "ok", 500, "FastOp");
+    assert.equal(fast, "ok");
+
+    let aborted = false;
+    await assert.rejects(
+      () =>
+        runWithTimeout(
+          (controller) =>
+            new Promise<string>((_resolve) => {
+              controller.signal.addEventListener("abort", () => {
+                aborted = true;
+              });
+            }),
+          20,
+          "HungPipeline"
+        ),
+      /HungPipeline timed out after 20ms/
+    );
+    assert.equal(aborted, true);
   });
 });
 

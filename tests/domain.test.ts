@@ -20,6 +20,8 @@ import {
   decideStuckJobRecovery,
   decideSubmitExistingVideo,
   decideChannelJobClaim,
+  decideLegacyStatusUpdate,
+  parseWebhookRunGeneration,
   extractYouTubeId,
   constantTimeEqual,
   sanitizeWebhookNuggets,
@@ -89,9 +91,51 @@ describe("Domain: Analysis Lifecycle Finite State Machine", () => {
     const ok = decideWebhookCompletion({ status: "processing", attempts: 0, runGeneration: 2 }, 2);
     assert.equal(ok.action, "commit");
 
-    // Legacy webhook omitting runGeneration still works when processing
-    const legacy = decideWebhookCompletion({ status: "processing", attempts: 0, runGeneration: 2 }, undefined);
+    // Strict fencing: omitted runGeneration MUST be rejected whenever job.runGeneration is set
+    const missingGenOnFencedJob = decideWebhookCompletion(
+      { status: "processing", attempts: 0, runGeneration: 2 },
+      undefined
+    );
+    assert.equal(missingGenOnFencedJob.action, "reject_stale_generation");
+
+    const missingGenFailOnFencedJob = decideWebhookFailure(
+      { status: "processing", attempts: 0, runGeneration: 2 },
+      undefined
+    );
+    assert.equal(missingGenFailOnFencedJob.action, "reject_stale_generation");
+
+    const missingGenDispatchOnFencedJob = decideDispatchFailure(
+      { status: "processing", attempts: 0, runGeneration: 2 },
+      { incomingRunGeneration: undefined, allowRetry: true }
+    );
+    assert.equal(missingGenDispatchOnFencedJob.action, "noop");
+
+    // Pre-migration legacy jobs (job.runGeneration === undefined) still accept legacy webhooks
+    const legacy = decideWebhookCompletion({ status: "processing", attempts: 0 }, undefined);
     assert.equal(legacy.action, "commit");
+
+    // Webhook HTTP runGeneration parser strictly validates non-negative integers
+    assert.deepEqual(parseWebhookRunGeneration({}), { valid: true, value: undefined });
+    assert.deepEqual(parseWebhookRunGeneration({ runGeneration: undefined }), {
+      valid: true,
+      value: undefined,
+    });
+    assert.deepEqual(parseWebhookRunGeneration({ runGeneration: 0 }), { valid: true, value: 0 });
+    assert.deepEqual(parseWebhookRunGeneration({ runGeneration: 4 }), { valid: true, value: 4 });
+    for (const bad of [
+      "2",
+      -1,
+      1.5,
+      null,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      {},
+      [],
+    ]) {
+      const parsed = parseWebhookRunGeneration({ runGeneration: bad });
+      assert.equal(parsed.valid, false, `Expected invalid runGeneration for ${String(bad)}`);
+    }
 
     // Stale generation from old worker is rejected
     const staleComplete = decideWebhookCompletion({ status: "processing", attempts: 1, runGeneration: 2 }, 1);
@@ -204,20 +248,76 @@ describe("Domain: Analysis Lifecycle Finite State Machine", () => {
     assert.equal(decideChannelJobClaim("processing").allowed, false);
   });
 
-  it("extracts YouTube IDs including shorts/live/params and performs constant-time auth compare", () => {
+  it("routes legacy updateStatus decisions through lookupJobTransition", () => {
+    // Disallowed transitions are rejected
+    assert.equal(decideLegacyStatusUpdate("completed", "queued").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("completed", "failed").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("completed", undefined, "running_critic").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("queued", undefined, "running_critic").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("failed", undefined, "running_critic").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("queued", "completed").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("queued", "failed").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("failed", "completed").allowed, false);
+    assert.equal(decideLegacyStatusUpdate("failed", "processing").allowed, false);
+
+    // Step advancement on processing is allowed via advance_step rule
+    const stepAdvance = decideLegacyStatusUpdate("processing", undefined, "fetching_transcript");
+    assert.equal(stepAdvance.allowed, true);
+    if (stepAdvance.allowed) {
+      assert.equal(stepAdvance.nextVideoStatus, "fetching_transcript");
+      assert.equal(stepAdvance.statusChanged, false);
+    }
+
+    // Allowed transitions carry Lean-verified flags
+    const claim = decideLegacyStatusUpdate("queued", "processing");
+    assert.equal(claim.allowed, true);
+    if (claim.allowed) {
+      assert.equal(claim.bumpRunGeneration, true);
+      assert.equal(claim.nextVideoStatus, "analyzing");
+    }
+
+    const requeue = decideLegacyStatusUpdate("processing", "queued");
+    assert.equal(requeue.allowed, true);
+    if (requeue.allowed) {
+      assert.equal(requeue.clearStartedAt, true);
+      assert.equal(requeue.nextVideoStatus, "pending");
+    }
+
+    const resubmit = decideLegacyStatusUpdate("failed", "queued");
+    assert.equal(resubmit.allowed, true);
+    if (resubmit.allowed) {
+      assert.equal(resubmit.clearStartedAt, true);
+      assert.equal(resubmit.nextVideoStatus, "pending");
+    }
+  });
+
+  it("extracts YouTube IDs strictly (11 chars) and rejects invalid IDs / path segments", () => {
     assert.equal(extractYouTubeId("  https://youtube.com/shorts/dQw4w9WgXcQ?feature=share "), "dQw4w9WgXcQ");
     assert.equal(extractYouTubeId("https://www.youtube.com/live/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
     assert.equal(extractYouTubeId("https://www.youtube.com/watch?list=PL123&v=dQw4w9WgXcQ"), "dQw4w9WgXcQ");
     assert.equal(extractYouTubeId("dQw4w9WgXcQ"), "dQw4w9WgXcQ");
     assert.equal(extractYouTubeId("   "), null);
 
+    // Regression: malformed IDs, short/long segments, and path traversal must return null
+    assert.equal(extractYouTubeId("https://youtu.be/short"), null);
+    assert.equal(extractYouTubeId("https://youtu.be/tooLongVideoId12345"), null);
+    assert.equal(extractYouTubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQextra"), null);
+    assert.equal(extractYouTubeId("https://www.youtube.com/watch?v=abc/../../evil"), null);
+    assert.equal(extractYouTubeId("https://www.youtube.com/watch?v=bad!@#$%^&*"), null);
+    assert.equal(extractYouTubeId("https://youtu.be/channel/UC1234567890"), null);
+
     assert.equal(constantTimeEqual("Bearer secret123", "Bearer secret123"), true);
     assert.equal(constantTimeEqual("Bearer secret123", "Bearer secret124"), false);
     assert.equal(constantTimeEqual("short", "longer-secret"), false);
   });
 
-  it("sanitizes untrusted webhook nuggets and extractor output safely", () => {
+  it("sanitizes untrusted webhook nuggets and extractor output safely (including [null] elements)", () => {
     const nuggets = sanitizeWebhookNuggets([
+      null,
+      undefined,
+      42,
+      "not-an-object",
+      ["nested"],
       { insight: "A", quote: "Q", timestamp: null, confidence: 5.0 },
       { timestamp: "  ", confidence: Number.NaN },
     ]);
@@ -228,12 +328,21 @@ describe("Domain: Analysis Lifecycle Finite State Machine", () => {
     assert.equal(nuggets[1].confidence, 0.5);
 
     const ext = sanitizeWebhookExtractorOutput({
-      tools_mentioned: [{ tool: "Notion", alternatives: ["Obsidian", 123 as unknown as string] }],
-      key_principles: [{ principle: "Test" }],
+      tools_mentioned: [
+        null,
+        "bad",
+        [],
+        { tool: "Notion", alternatives: ["Obsidian", 123 as unknown as string] },
+      ],
+      key_principles: [null, 99, { principle: "Test" }],
     });
+    assert.equal(ext?.tools.length, 1);
     assert.deepEqual(ext?.tools[0].alternatives, ["Obsidian"]);
     assert.equal(ext?.tools[0].pricing, "Unknown");
+    assert.equal(ext?.principles.length, 1);
+    assert.equal(ext?.principles[0].principle, "Test");
     assert.equal(sanitizeWebhookExtractorOutput(null), undefined);
+    assert.equal(sanitizeWebhookExtractorOutput([null]), undefined);
   });
 });
 

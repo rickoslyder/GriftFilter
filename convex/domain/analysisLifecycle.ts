@@ -25,7 +25,6 @@ export function extractYouTubeId(rawUrl: string): string | null {
 
   const patterns = [
     /(?:youtube\.com\/watch\?(?:.*&)?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{11})(?:[&#?/]|$)/,
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/)([^&\n?#]+)/,
     /^([a-zA-Z0-9_-]{11})$/,
   ];
   for (const pattern of patterns) {
@@ -241,14 +240,16 @@ export function decideWebhookCompletion(
   }
 
   if (
-    incomingRunGeneration !== undefined &&
     job.runGeneration !== undefined &&
-    incomingRunGeneration !== job.runGeneration
+    (incomingRunGeneration === undefined || incomingRunGeneration !== job.runGeneration)
   ) {
     return {
       action: "reject_stale_generation",
       code: ERROR_CODES.STALE_RUN_GENERATION,
-      reason: `Stale completion webhook: expected runGeneration=${job.runGeneration}, got ${incomingRunGeneration}`,
+      reason:
+        incomingRunGeneration === undefined
+          ? `Missing runGeneration on completion webhook (expected ${job.runGeneration})`
+          : `Stale completion webhook: expected runGeneration=${job.runGeneration}, got ${incomingRunGeneration}`,
     };
   }
 
@@ -302,14 +303,16 @@ export function decideWebhookFailure(
   }
 
   if (
-    incomingRunGeneration !== undefined &&
     job.runGeneration !== undefined &&
-    incomingRunGeneration !== job.runGeneration
+    (incomingRunGeneration === undefined || incomingRunGeneration !== job.runGeneration)
   ) {
     return {
       action: "reject_stale_generation",
       code: ERROR_CODES.STALE_RUN_GENERATION,
-      reason: `Stale failure webhook: expected runGeneration=${job.runGeneration}, got ${incomingRunGeneration}`,
+      reason:
+        incomingRunGeneration === undefined
+          ? `Missing runGeneration on failure webhook (expected ${job.runGeneration})`
+          : `Stale failure webhook: expected runGeneration=${job.runGeneration}, got ${incomingRunGeneration}`,
     };
   }
 
@@ -348,7 +351,13 @@ export function decideDispatchFailure(
     readonly maxRetryAttempts?: number;
   }
 ): DispatchFailureDecision {
-  if (job.status !== "processing") {
+  const allowRetry = options?.allowRetry ?? true;
+  const maxRetries = options?.maxRetryAttempts ?? MAX_RETRY_ATTEMPTS;
+  const event: AutomatedJobEvent =
+    allowRetry && job.attempts < maxRetries ? "fail_retryable" : "fail_permanent";
+
+  const rule = lookupJobTransition(job.status, event);
+  if (!rule.allowed) {
     return {
       action: "noop",
       reason: `Job is no longer processing (status="${job.status}")`,
@@ -356,35 +365,47 @@ export function decideDispatchFailure(
   }
 
   if (
-    options?.incomingRunGeneration !== undefined &&
     job.runGeneration !== undefined &&
-    options.incomingRunGeneration !== job.runGeneration
+    (options?.incomingRunGeneration === undefined ||
+      options.incomingRunGeneration !== job.runGeneration)
   ) {
     return {
       action: "noop",
-      reason: `Stale dispatch failure for runGeneration=${options.incomingRunGeneration} (current=${job.runGeneration})`,
+      reason:
+        options?.incomingRunGeneration === undefined
+          ? `Missing runGeneration on dispatch failure (expected ${job.runGeneration})`
+          : `Stale dispatch failure for runGeneration=${options.incomingRunGeneration} (current=${job.runGeneration})`,
     };
   }
 
-  const allowRetry = options?.allowRetry ?? true;
-  const maxRetries = options?.maxRetryAttempts ?? MAX_RETRY_ATTEMPTS;
   const nextAttempts = job.attempts + 1;
 
-  if (allowRetry && job.attempts < maxRetries) {
+  if (
+    rule.nextJobStatus === "queued" &&
+    rule.nextVideoStatus === "pending" &&
+    rule.clearStartedAt
+  ) {
     return {
       action: "requeue",
-      nextJobStatus: "queued",
-      nextVideoStatus: "pending",
+      nextJobStatus: rule.nextJobStatus,
+      nextVideoStatus: rule.nextVideoStatus,
       nextAttempts,
-      clearStartedAt: true,
+      clearStartedAt: rule.clearStartedAt,
+    };
+  }
+
+  if (rule.nextJobStatus === "failed" && rule.nextVideoStatus === "failed") {
+    return {
+      action: "mark_failed",
+      nextJobStatus: rule.nextJobStatus,
+      nextVideoStatus: rule.nextVideoStatus,
+      nextAttempts,
     };
   }
 
   return {
-    action: "mark_failed",
-    nextJobStatus: "failed",
-    nextVideoStatus: "failed",
-    nextAttempts,
+    action: "noop",
+    reason: `Transition rule (${job.status}, ${event}) produced unsupported outcome`,
   };
 }
 
@@ -415,7 +436,13 @@ export function decideStuckJobRecovery(
     readonly maxRecoveryAttempts?: number;
   }
 ): StuckRecoveryDecision {
-  if (job.status !== "processing") {
+  const maxRecovery = options?.maxRecoveryAttempts ?? MAX_RECOVERY_ATTEMPTS;
+  const nextAttempts = job.attempts + 1;
+  const event: AutomatedJobEvent =
+    nextAttempts > maxRecovery ? "recover_fail" : "recover_requeue";
+
+  const rule = lookupJobTransition(job.status, event);
+  if (!rule.allowed) {
     return {
       action: "noop",
       reason: `Job is not processing (status="${job.status}")`,
@@ -430,24 +457,117 @@ export function decideStuckJobRecovery(
     };
   }
 
-  const maxRecovery = options?.maxRecoveryAttempts ?? MAX_RECOVERY_ATTEMPTS;
-  const nextAttempts = job.attempts + 1;
-
-  if (nextAttempts > maxRecovery) {
+  if (rule.nextJobStatus === "failed" && rule.nextVideoStatus === "failed") {
     return {
       action: "marked_failed",
-      nextJobStatus: "failed",
-      nextVideoStatus: "failed",
+      nextJobStatus: rule.nextJobStatus,
+      nextVideoStatus: rule.nextVideoStatus,
       nextAttempts,
     };
   }
 
+  if (
+    rule.nextJobStatus === "queued" &&
+    rule.nextVideoStatus === "pending" &&
+    rule.clearStartedAt
+  ) {
+    return {
+      action: "requeued",
+      nextJobStatus: rule.nextJobStatus,
+      nextVideoStatus: rule.nextVideoStatus,
+      nextAttempts,
+      clearStartedAt: rule.clearStartedAt,
+    };
+  }
+
   return {
-    action: "requeued",
-    nextJobStatus: "queued",
-    nextVideoStatus: "pending",
-    nextAttempts,
-    clearStartedAt: true,
+    action: "noop",
+    reason: `Transition rule (${job.status}, ${event}) produced unsupported outcome`,
+  };
+}
+
+export type LegacyStatusUpdateDecision =
+  | {
+      readonly allowed: true;
+      readonly nextJobStatus: JobStatus;
+      readonly nextVideoStatus: VideoStatus;
+      readonly bumpRunGeneration: boolean;
+      readonly clearStartedAt: boolean;
+      readonly statusChanged: boolean;
+    }
+  | {
+      readonly allowed: false;
+      readonly reason: string;
+    };
+
+export function decideLegacyStatusUpdate(
+  currentStatus: JobStatus,
+  targetStatus?: JobStatus,
+  currentStep?: PipelineStep
+): LegacyStatusUpdateDecision {
+  if (targetStatus === undefined || targetStatus === currentStatus) {
+    if (currentStatus === "completed" || currentStep !== undefined) {
+      const rule = lookupJobTransition(currentStatus, "advance_step");
+      if (!rule.allowed) {
+        return {
+          allowed: false,
+          reason:
+            currentStatus === "completed"
+              ? `Cannot mutate job in terminal status "${currentStatus}"`
+              : `Cannot advance step in status "${currentStatus}"`,
+        };
+      }
+      return {
+        allowed: true,
+        nextJobStatus: rule.nextJobStatus,
+        nextVideoStatus: projectVideoStatusForStep(rule.nextJobStatus, currentStep),
+        bumpRunGeneration: rule.bumpRunGeneration,
+        clearStartedAt: rule.clearStartedAt,
+        statusChanged: false,
+      };
+    }
+    return {
+      allowed: true,
+      nextJobStatus: currentStatus,
+      nextVideoStatus: projectVideoStatusForStep(currentStatus, undefined),
+      bumpRunGeneration: false,
+      clearStartedAt: false,
+      statusChanged: false,
+    };
+  }
+
+  let event: AutomatedJobEvent;
+  switch (targetStatus) {
+    case "processing":
+      event = "claim";
+      break;
+    case "completed":
+      event = "complete";
+      break;
+    case "failed":
+      event = "fail_permanent";
+      break;
+    case "queued":
+      event = currentStatus === "failed" ? "resubmit" : "fail_retryable";
+      break;
+  }
+
+  const rule = lookupJobTransition(currentStatus, event);
+  if (!rule.allowed) {
+    return {
+      allowed: false,
+      reason: `Disallowed status transition "${currentStatus}" -> "${targetStatus}" (event="${event}")`,
+    };
+  }
+
+  const effectiveStep = rule.clearStartedAt ? undefined : currentStep;
+  return {
+    allowed: true,
+    nextJobStatus: rule.nextJobStatus,
+    nextVideoStatus: projectVideoStatusForStep(rule.nextJobStatus, effectiveStep),
+    bumpRunGeneration: rule.bumpRunGeneration,
+    clearStartedAt: rule.clearStartedAt,
+    statusChanged: true,
   };
 }
 
@@ -493,8 +613,36 @@ export function decideChannelJobClaim(
 }
 
 // ============================================================================
-// WEBHOOK PAYLOAD SANITIZATION (PURE)
+// WEBHOOK PAYLOAD VALIDATION & SANITIZATION (PURE)
 // ============================================================================
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export type ParsedRunGeneration =
+  | { readonly valid: true; readonly value: number | undefined }
+  | { readonly valid: false; readonly error: string };
+
+/**
+ * Strictly validate an incoming webhook's optional `runGeneration` field.
+ * If the property is present and not `undefined`, it MUST be a non-negative integer.
+ */
+export function parseWebhookRunGeneration(
+  body: Record<string, unknown>
+): ParsedRunGeneration {
+  if (!("runGeneration" in body) || body.runGeneration === undefined) {
+    return { valid: true, value: undefined };
+  }
+  const raw = body.runGeneration;
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
+    return {
+      valid: false,
+      error: "Invalid runGeneration: must be a non-negative integer",
+    };
+  }
+  return { valid: true, value: raw === 0 ? 0 : raw };
+}
 
 export interface RawWebhookNugget {
   insight?: unknown;
@@ -513,10 +661,10 @@ export interface SanitizedWebhookNugget {
 }
 
 export function sanitizeWebhookNuggets(
-  nuggets: readonly RawWebhookNugget[] | undefined | null
+  nuggets: readonly unknown[] | undefined | null
 ): SanitizedWebhookNugget[] {
   if (!Array.isArray(nuggets)) return [];
-  return nuggets.map((nugget) => ({
+  return nuggets.filter(isRecord).map((nugget) => ({
     insight: typeof nugget.insight === "string" ? nugget.insight : "",
     quote: typeof nugget.quote === "string" ? nugget.quote : "",
     timestamp:
@@ -549,25 +697,13 @@ export interface SanitizedWebhookExtractorOutput {
 }
 
 export function sanitizeWebhookExtractorOutput(
-  extractorOutput: {
-    tools_mentioned?: ReadonlyArray<{
-      tool?: unknown;
-      purpose?: unknown;
-      alternatives?: unknown;
-      pricing?: unknown;
-    }>;
-    key_principles?: ReadonlyArray<{
-      principle?: unknown;
-      explanation?: unknown;
-      application?: unknown;
-    }>;
-  } | null | undefined
+  extractorOutput: unknown
 ): SanitizedWebhookExtractorOutput | undefined {
-  if (!extractorOutput) return undefined;
+  if (!isRecord(extractorOutput)) return undefined;
 
   return {
     tools: (Array.isArray(extractorOutput.tools_mentioned)
-      ? extractorOutput.tools_mentioned
+      ? extractorOutput.tools_mentioned.filter(isRecord)
       : []
     ).map((t) => ({
       tool: typeof t.tool === "string" ? t.tool : "",
@@ -578,7 +714,7 @@ export function sanitizeWebhookExtractorOutput(
       pricing: typeof t.pricing === "string" && t.pricing.length > 0 ? t.pricing : "Unknown",
     })),
     principles: (Array.isArray(extractorOutput.key_principles)
-      ? extractorOutput.key_principles
+      ? extractorOutput.key_principles.filter(isRecord)
       : []
     ).map((p) => ({
       principle: typeof p.principle === "string" ? p.principle : "",

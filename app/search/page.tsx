@@ -39,18 +39,18 @@ export default function SearchPage() {
 
   const semanticSearch = useAction(api.nuggets.semanticSearch);
 
-  const handleSearch = async () => {
-    const trimmed = state.draftQuery.trim();
+  const handleSearch = async (overrideQuery?: string) => {
+    const trimmed = (overrideQuery ?? state.draftQuery).trim();
     if (!trimmed) return;
 
-    // Cancel any previous in-flight search logically via AbortController + requestGen
+    // Cancel any previous in-flight search logically via AbortController + monotonic ref requestGen
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const nextGen = state.requestGen + 1;
+    const nextGen = activeGenRef.current + 1;
     activeGenRef.current = nextGen;
-    dispatch({ type: "START_SEARCH" });
+    dispatch({ type: "START_SEARCH", requestGen: nextGen, query: trimmed });
 
     try {
       const searchResults = await semanticSearch({
@@ -90,8 +90,9 @@ export default function SearchPage() {
 
   const handleClear = () => {
     abortControllerRef.current?.abort();
-    activeGenRef.current = state.requestGen + 1;
-    dispatch({ type: "CLEAR" });
+    const nextGen = activeGenRef.current + 1;
+    activeGenRef.current = nextGen;
+    dispatch({ type: "CLEAR", requestGen: nextGen });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -167,7 +168,11 @@ export default function SearchPage() {
               Vector search requires an OpenAI API key. Please add OPENAI_API_KEY to your
               environment variables.
             </p>
-            <Button variant="outline" size="sm" onClick={() => void handleSearch()}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleSearch(state.executedQuery)}
+            >
               Retry Search
             </Button>
           </CardContent>
