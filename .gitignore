@@ -8,6 +8,8 @@ node_modules/
 out/
 dist/
 build/
+formal/lean/.lake/
+formal/tla/states/
 
 # Cache
 .cache/

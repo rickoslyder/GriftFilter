@@ -1,20 +1,12 @@
 import { v } from "convex/values";
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
-import { Id } from "./_generated/dataModel";
 import { TIER_LIMITS, type Tier } from "./users";
-
-// Extract YouTube video ID from various URL formats
-function extractYouTubeId(url: string): string | null {
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/)([^&\n?#]+)/,
-    /^([a-zA-Z0-9_-]{11})$/, // Direct video ID
-  ];
-  for (const pattern of patterns) {
-    const match = url.match(pattern);
-    if (match) return match[1];
-  }
-  return null;
-}
+import { extractYouTubeId } from "./domain/analysisLifecycle";
+import {
+  createInitialJobForVideo,
+  reconcileExistingVideoJob,
+  resetVideoAndJobAtomically,
+} from "./analysisJobs";
 
 export const submitVideo = mutation({
   args: {
@@ -37,7 +29,6 @@ export const submitVideo = mutation({
         userTier = user.tier;
         priority = TIER_LIMITS[userTier].priority as number;
 
-        // Check monthly limit
         const limits = TIER_LIMITS[userTier];
         if (user.videosAnalyzedThisMonth >= limits.videosPerMonth) {
           throw new Error(
@@ -54,50 +45,13 @@ export const submitVideo = mutation({
       .first();
 
     if (existing) {
-      // CRITICAL FIX: Check if job exists and handle accordingly
-      const existingJob = await ctx.db
-        .query("analysisJobs")
-        .withIndex("by_video", (q) => q.eq("videoId", existing._id))
-        .first();
-
-      // If no job exists or job failed, create/reset job to allow retry
-      if (!existingJob) {
-        await ctx.db.insert("analysisJobs", {
-          videoId: existing._id,
-          status: "queued",
-          attempts: 0,
-          priority,
-          createdAt: Date.now(),
-        });
-        return { videoId: existing._id, alreadyExists: true, jobCreated: true };
-      }
-
-      // If job failed, reset it
-      if (existingJob.status === "failed") {
-        await ctx.db.patch(existingJob._id, {
-          status: "queued",
-          attempts: 0,
-          priority,
-          lastError: undefined,
-          currentStep: undefined,
-          startedAt: undefined,
-          completedAt: undefined,
-        });
-        // Also reset video status
-        await ctx.db.patch(existing._id, {
-          status: "pending",
-          errorMessage: undefined,
-        });
-        return { videoId: existing._id, alreadyExists: true, jobReset: true };
-      }
-
-      return { videoId: existing._id, alreadyExists: true };
+      return await reconcileExistingVideoJob(ctx, existing._id, priority);
     }
 
     // Create video record
     const videoId = await ctx.db.insert("videos", {
       ytVideoId,
-      url: args.url,
+      url: args.url.trim(),
       title: "Loading...", // Will be updated when transcript is fetched
       hasTimestamps: false,
       status: "pending",
@@ -106,14 +60,8 @@ export const submitVideo = mutation({
       createdAt: Date.now(),
     });
 
-    // Create analysis job with tier-based priority
-    await ctx.db.insert("analysisJobs", {
-      videoId,
-      status: "queued",
-      attempts: 0,
-      priority,
-      createdAt: Date.now(),
-    });
+    // Delegate analysis job creation to canonical job owner
+    await createInitialJobForVideo(ctx, videoId, priority);
 
     return { videoId, alreadyExists: false };
   },
@@ -150,8 +98,6 @@ export const listRecentVideos = query({
   },
 });
 
-// Combined query to fetch videos with their analyses in a single query handler
-// This eliminates the N+1 pattern where each VideoCard fetched its own analysis
 export const listRecentVideosWithAnalyses = query({
   args: {
     limit: v.optional(v.number()),
@@ -164,8 +110,6 @@ export const listRecentVideosWithAnalyses = query({
       .order("desc")
       .take(limit);
 
-    // Fetch analyses in parallel within the same query handler
-    // This is still N queries to the DB, but happens server-side in one round-trip
     const results = await Promise.all(
       videos.map(async (video) => {
         const analysis = await ctx.db
@@ -204,6 +148,18 @@ export const getVideoInternal = internalQuery({
   },
 });
 
+export const resolveVideoByRawIdInternal = internalQuery({
+  args: { rawVideoId: v.string() },
+  handler: async (ctx, args) => {
+    const videoId = ctx.db.normalizeId("videos", args.rawVideoId);
+    if (!videoId) {
+      return { validId: false as const };
+    }
+    const video = await ctx.db.get(videoId);
+    return { validId: true as const, videoId, video };
+  },
+});
+
 export const updateVideoStatus = internalMutation({
   args: {
     videoId: v.id("videos"),
@@ -219,6 +175,12 @@ export const updateVideoStatus = internalMutation({
   },
   handler: async (ctx, args) => {
     const { videoId, ...updates } = args;
+    const existing = await ctx.db.get(videoId);
+    if (!existing) return;
+    // Never allow a background status update to clobber a completed video
+    if (existing.status === "completed" && updates.status !== "completed") {
+      return;
+    }
     await ctx.db.patch(videoId, updates);
   },
 });
@@ -234,6 +196,7 @@ export const updateVideoMetadata = internalMutation({
     ytChannelId: v.optional(v.string()),
     channelId: v.optional(v.id("channels")),
     transcriptText: v.optional(v.string()),
+    transcriptStorageId: v.optional(v.id("_storage")),
     hasTimestamps: v.boolean(),
   },
   handler: async (ctx, args) => {
@@ -242,48 +205,12 @@ export const updateVideoMetadata = internalMutation({
   },
 });
 
-// Reset video for re-analysis (testing only)
+// Reset video for re-analysis (delegates atomically to canonical job owner)
 export const resetForReanalysis = mutation({
   args: {
     videoId: v.id("videos"),
   },
   handler: async (ctx, args) => {
-    // Reset video status
-    await ctx.db.patch(args.videoId, {
-      status: "pending",
-      errorMessage: undefined,
-      analyzedAt: undefined,
-    });
-
-    // Find and reset the job
-    const job = await ctx.db
-      .query("analysisJobs")
-      .withIndex("by_video", (q) => q.eq("videoId", args.videoId))
-      .first();
-
-    if (job) {
-      await ctx.db.patch(job._id, {
-        status: "queued",
-        attempts: 0,
-        lastError: undefined,
-        currentStep: undefined,
-        startedAt: undefined,
-        completedAt: undefined,
-      });
-    }
-
-    // Delete existing analysis to get fresh results
-    const analysis = await ctx.db
-      .query("analyses")
-      .withIndex("by_video", (q) => q.eq("videoId", args.videoId))
-      .first();
-    if (analysis) {
-      await ctx.db.delete(analysis._id);
-    }
-
-    return { reset: true };
+    return await resetVideoAndJobAtomically(ctx, args.videoId);
   },
 });
-
-// Refetch metadata for a video (useful for fixing "Loading..." titles)
-// Note: This needs to be in transcripts.ts as an action since it uses fetch

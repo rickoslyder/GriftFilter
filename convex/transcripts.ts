@@ -3,19 +3,19 @@
 import { v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
+import {
+  MIN_TRANSCRIPT_LENGTH,
+  INLINE_TRANSCRIPT_MAX_CHARS,
+} from "./domain/constants";
 
-/**
- * Transcript fetching result
- */
+const EXTERNAL_FETCH_TIMEOUT_MS = 15_000;
+
 interface TranscriptResult {
   text: string;
   hasTimestamps: boolean;
   source: "youtube-transcript-plus" | "supadata" | "youtubei" | "description";
 }
 
-/**
- * Video metadata result
- */
 interface VideoMetadata {
   title?: string;
   description?: string;
@@ -25,21 +25,31 @@ interface VideoMetadata {
   ytChannelId?: string;
 }
 
-/**
- * Fetch video metadata from noembed.com (simple, reliable, no auth)
- * This is a fallback for when youtubei.js fails
- */
+function formatTimestampMs(startMs: number): string {
+  const safeMs = Number.isFinite(startMs) && startMs >= 0 ? startMs : 0;
+  const minutes = Math.floor(safeMs / 60000);
+  const seconds = Math.floor((safeMs % 60000) / 1000);
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+}
+
 async function fetchMetadataFromNoembed(videoId: string): Promise<VideoMetadata> {
   try {
-    const url = `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${videoId}`;
-    const response = await fetch(url);
+    const url = `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+    });
 
     if (!response.ok) {
       console.log(`[Metadata] noembed.com failed: ${response.status}`);
       return {};
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as {
+      error?: string;
+      title?: string;
+      author_name?: string;
+      thumbnail_url?: string;
+    };
 
     if (data.error) {
       console.log(`[Metadata] noembed.com error: ${data.error}`);
@@ -54,15 +64,14 @@ async function fetchMetadataFromNoembed(videoId: string): Promise<VideoMetadata>
       thumbnailUrl: data.thumbnail_url,
     };
   } catch (error) {
-    console.log(`[Metadata] noembed.com failed:`, error instanceof Error ? error.message : "Unknown error");
+    console.log(
+      `[Metadata] noembed.com failed:`,
+      error instanceof Error ? error.message : "Unknown error"
+    );
     return {};
   }
 }
 
-/**
- * Method 1: youtube-transcript-plus (primary)
- * Most reliable as of Jan 2026
- */
 async function fetchWithYoutubeTranscriptPlus(videoId: string): Promise<TranscriptResult | null> {
   try {
     const { fetchTranscript } = await import("youtube-transcript-plus");
@@ -72,30 +81,23 @@ async function fetchWithYoutubeTranscriptPlus(videoId: string): Promise<Transcri
       return null;
     }
 
-    // Format with timestamps
     const text = segments
       .map((segment: { text: string; offset: number; duration: number }) => {
-        const startMs = segment.offset;
-        const minutes = Math.floor(startMs / 60000);
-        const seconds = Math.floor((startMs % 60000) / 1000);
-        const timestamp = `${minutes}:${seconds.toString().padStart(2, "0")}`;
-        return `[${timestamp}] ${segment.text}`;
+        return `[${formatTimestampMs(segment.offset)}] ${segment.text}`;
       })
       .join("\n");
 
     console.log(`[Transcript] youtube-transcript-plus: Got ${segments.length} segments`);
     return { text, hasTimestamps: true, source: "youtube-transcript-plus" };
   } catch (error) {
-    console.log(`[Transcript] youtube-transcript-plus failed:`, error instanceof Error ? error.message : "Unknown error");
+    console.log(
+      `[Transcript] youtube-transcript-plus failed:`,
+      error instanceof Error ? error.message : "Unknown error"
+    );
     return null;
   }
 }
 
-/**
- * Method 2: Supadata API (fallback)
- * Paid API with free tier (100 requests/month)
- * More reliable as it uses residential IPs
- */
 async function fetchWithSupadata(videoId: string): Promise<TranscriptResult | null> {
   const apiKey = process.env.SUPADATA_API_KEY;
   if (!apiKey) {
@@ -104,13 +106,12 @@ async function fetchWithSupadata(videoId: string): Promise<TranscriptResult | nu
   }
 
   try {
-    const url = `https://www.youtube.com/watch?v=${videoId}`;
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
     const response = await fetch(
       `https://api.supadata.ai/v1/transcript?url=${encodeURIComponent(url)}&mode=auto`,
       {
-        headers: {
-          "x-api-key": apiKey,
-        },
+        headers: { "x-api-key": apiKey },
+        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
       }
     );
 
@@ -119,25 +120,21 @@ async function fetchWithSupadata(videoId: string): Promise<TranscriptResult | nu
       throw new Error(`Supadata API error: ${response.status} - ${errorText}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as {
+      jobId?: string;
+      content?: Array<{ text: string; start?: number }>;
+    };
 
-    // Handle async job response
     if (data.jobId) {
       console.log(`[Transcript] Supadata: Job queued, ID: ${data.jobId}`);
-      // For now, we don't wait for async jobs - fall through to next method
       return null;
     }
 
-    // Extract transcript text
     if (data.content && data.content.length > 0) {
       const text = data.content
-        .map((segment: { text: string; start?: number }) => {
+        .map((segment) => {
           if (segment.start !== undefined) {
-            const startMs = segment.start * 1000;
-            const minutes = Math.floor(startMs / 60000);
-            const seconds = Math.floor((startMs % 60000) / 1000);
-            const timestamp = `${minutes}:${seconds.toString().padStart(2, "0")}`;
-            return `[${timestamp}] ${segment.text}`;
+            return `[${formatTimestampMs(segment.start * 1000)}] ${segment.text}`;
           }
           return segment.text;
         })
@@ -149,22 +146,22 @@ async function fetchWithSupadata(videoId: string): Promise<TranscriptResult | nu
 
     return null;
   } catch (error) {
-    console.log(`[Transcript] Supadata failed:`, error instanceof Error ? error.message : "Unknown error");
+    console.log(
+      `[Transcript] Supadata failed:`,
+      error instanceof Error ? error.message : "Unknown error"
+    );
     return null;
   }
 }
 
-/**
- * Method 3: youtubei.js (legacy fallback)
- * May still work for some videos
- */
-async function fetchWithYoutubei(videoId: string): Promise<{ transcript: TranscriptResult | null; metadata: VideoMetadata }> {
+async function fetchWithYoutubei(
+  videoId: string
+): Promise<{ transcript: TranscriptResult | null; metadata: VideoMetadata }> {
   try {
     const { Innertube } = await import("youtubei.js");
     const youtube = await Innertube.create();
     const info = await youtube.getInfo(videoId);
 
-    // Extract metadata even if transcript fails
     const metadata: VideoMetadata = {
       title: info.basic_info.title,
       description: info.basic_info.short_description,
@@ -174,7 +171,6 @@ async function fetchWithYoutubei(videoId: string): Promise<{ transcript: Transcr
       ytChannelId: info.basic_info.channel_id,
     };
 
-    // Try to get transcript
     try {
       const transcriptInfo = await info.getTranscript();
       if (transcriptInfo?.transcript?.content?.body?.initial_segments) {
@@ -184,10 +180,7 @@ async function fetchWithYoutubei(videoId: string): Promise<{ transcript: Transcr
           .map((segment: { snippet?: { text?: string }; start_ms?: string }) => {
             const segmentText = segment.snippet?.text || "";
             const startMs = parseInt(segment.start_ms || "0", 10);
-            const minutes = Math.floor(startMs / 60000);
-            const seconds = Math.floor((startMs % 60000) / 1000);
-            const timestamp = `${minutes}:${seconds.toString().padStart(2, "0")}`;
-            return `[${timestamp}] ${segmentText}`;
+            return `[${formatTimestampMs(startMs)}] ${segmentText}`;
           })
           .join("\n");
 
@@ -198,12 +191,16 @@ async function fetchWithYoutubei(videoId: string): Promise<{ transcript: Transcr
         };
       }
     } catch (transcriptError) {
-      console.log(`[Transcript] youtubei.js transcript failed:`, transcriptError instanceof Error ? transcriptError.message : "Unknown");
+      console.log(
+        `[Transcript] youtubei.js transcript failed:`,
+        transcriptError instanceof Error ? transcriptError.message : "Unknown"
+      );
     }
 
-    // Use description as last resort
-    if (metadata.description && metadata.description.length >= 50) {
-      console.log(`[Transcript] Using description as fallback (${metadata.description.length} chars)`);
+    if (metadata.description && metadata.description.length >= MIN_TRANSCRIPT_LENGTH) {
+      console.log(
+        `[Transcript] Using description as fallback (${metadata.description.length} chars)`
+      );
       return {
         transcript: { text: metadata.description, hasTimestamps: false, source: "description" },
         metadata,
@@ -212,18 +209,23 @@ async function fetchWithYoutubei(videoId: string): Promise<{ transcript: Transcr
 
     return { transcript: null, metadata };
   } catch (error) {
-    console.log(`[Transcript] youtubei.js failed:`, error instanceof Error ? error.message : "Unknown error");
+    console.log(
+      `[Transcript] youtubei.js failed:`,
+      error instanceof Error ? error.message : "Unknown error"
+    );
     return { transcript: null, metadata: {} };
   }
 }
 
 /**
- * Fetches YouTube video transcript using layered fallback approach
- * Priority: youtube-transcript-plus -> ai-youtube-transcript -> youtubei.js -> description
+ * Fetches YouTube video transcript using layered fallback approach:
+ * youtube-transcript-plus -> Supadata -> youtubei.js -> description.
+ * Persists transcriptStorageId when transcript exceeds inline limit.
  */
 export const fetchTranscript = action({
   args: {
     videoId: v.id("videos"),
+    managedByJob: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const video = await ctx.runQuery(internal.videos.getVideoInternal, {
@@ -234,41 +236,37 @@ export const fetchTranscript = action({
       throw new Error("Video not found");
     }
 
-    // Update status
-    await ctx.runMutation(internal.videos.updateVideoStatus, {
-      videoId: args.videoId,
-      status: "fetching_transcript",
-    });
+    if (!args.managedByJob) {
+      await ctx.runMutation(internal.videos.updateVideoStatus, {
+        videoId: args.videoId,
+        status: "fetching_transcript",
+      });
+    }
 
     try {
       const ytVideoId = video.ytVideoId;
       let transcriptResult: TranscriptResult | null = null;
       let metadata: VideoMetadata = {};
 
-      // Method 1: youtube-transcript-plus (primary)
       console.log(`[Transcript] Trying youtube-transcript-plus for ${ytVideoId}...`);
       transcriptResult = await fetchWithYoutubeTranscriptPlus(ytVideoId);
 
-      // Method 2: Supadata API (fallback - uses residential IPs)
       if (!transcriptResult) {
         console.log(`[Transcript] Trying Supadata API for ${ytVideoId}...`);
         transcriptResult = await fetchWithSupadata(ytVideoId);
       }
 
-      // Method 3: youtubei.js (gets metadata + transcript/description)
       if (!transcriptResult) {
         console.log(`[Transcript] Trying youtubei.js for ${ytVideoId}...`);
         const youtubeResult = await fetchWithYoutubei(ytVideoId);
         transcriptResult = youtubeResult.transcript;
         metadata = youtubeResult.metadata;
       } else {
-        // If we got transcript from other methods, still fetch metadata from youtubei
         console.log(`[Transcript] Fetching metadata from youtubei.js...`);
         const youtubeResult = await fetchWithYoutubei(ytVideoId);
         metadata = youtubeResult.metadata;
       }
 
-      // Fallback: If we still don't have a title, try noembed.com
       if (!metadata.title) {
         console.log(`[Transcript] Trying noembed.com for metadata fallback...`);
         const noembedMetadata = await fetchMetadataFromNoembed(ytVideoId);
@@ -280,17 +278,21 @@ export const fetchTranscript = action({
         };
       }
 
-      // Validate transcript
-      if (!transcriptResult || !transcriptResult.text || transcriptResult.text.trim().length < 50) {
+      if (
+        !transcriptResult ||
+        !transcriptResult.text ||
+        transcriptResult.text.trim().length < MIN_TRANSCRIPT_LENGTH
+      ) {
         throw new Error(
           "No transcript available for this video. " +
             "The video may not have captions enabled, or all transcript sources failed."
         );
       }
 
-      console.log(`[Transcript] Success via ${transcriptResult.source}: ${transcriptResult.text.length} chars`);
+      console.log(
+        `[Transcript] Success via ${transcriptResult.source}: ${transcriptResult.text.length} chars`
+      );
 
-      // Create or get channel record if channel info is available
       let channelId = undefined;
       if (metadata.ytChannelId && metadata.channelName) {
         channelId = await ctx.runMutation(internal.channels.getOrCreateChannelInternal, {
@@ -299,7 +301,15 @@ export const fetchTranscript = action({
         });
       }
 
-      // Update video with metadata and transcript
+      // Store large transcripts in Convex file storage and persist the storageId
+      let transcriptText: string | undefined = transcriptResult.text;
+      let transcriptStorageId = undefined;
+      if (transcriptResult.text.length >= INLINE_TRANSCRIPT_MAX_CHARS) {
+        const blob = new Blob([transcriptResult.text], { type: "text/plain" });
+        transcriptStorageId = await ctx.storage.store(blob);
+        transcriptText = undefined;
+      }
+
       await ctx.runMutation(internal.videos.updateVideoMetadata, {
         videoId: args.videoId,
         title: metadata.title || video.title || "Unknown Title",
@@ -309,15 +319,10 @@ export const fetchTranscript = action({
         channelName: metadata.channelName,
         ytChannelId: metadata.ytChannelId,
         channelId,
-        transcriptText: transcriptResult.text.length < 100000 ? transcriptResult.text : undefined,
+        transcriptText,
+        transcriptStorageId,
         hasTimestamps: transcriptResult.hasTimestamps,
       });
-
-      // If transcript is too long, store in Convex storage
-      if (transcriptResult.text.length >= 100000) {
-        const blob = new Blob([transcriptResult.text], { type: "text/plain" });
-        await ctx.storage.store(blob);
-      }
 
       return {
         success: true,
@@ -329,11 +334,14 @@ export const fetchTranscript = action({
     } catch (error) {
       console.error("[Transcript] All methods failed:", error);
 
-      await ctx.runMutation(internal.videos.updateVideoStatus, {
-        videoId: args.videoId,
-        status: "failed",
-        errorMessage: error instanceof Error ? error.message : "Failed to fetch transcript",
-      });
+      // When managed by jobProcessor, let jobProcessor's atomic recordDispatchFailure own retry/fail
+      if (!args.managedByJob) {
+        await ctx.runMutation(internal.videos.updateVideoStatus, {
+          videoId: args.videoId,
+          status: "failed",
+          errorMessage: error instanceof Error ? error.message : "Failed to fetch transcript",
+        });
+      }
 
       return {
         success: false,
@@ -343,14 +351,14 @@ export const fetchTranscript = action({
   },
 });
 
-/**
- * Refetch metadata for a video (useful for fixing "Loading..." titles)
- */
 export const refetchMetadata = action({
   args: {
     videoId: v.id("videos"),
   },
-  handler: async (ctx, args): Promise<{ skipped?: boolean; updated?: boolean; title: string }> => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ skipped?: boolean; updated?: boolean; title: string }> => {
     const video = await ctx.runQuery(internal.videos.getVideoInternal, {
       videoId: args.videoId,
     });
@@ -359,16 +367,13 @@ export const refetchMetadata = action({
       throw new Error("Video not found");
     }
 
-    // If title is already good, skip
     if (video.title && video.title !== "Loading..." && video.title !== "Unknown Title") {
       return { skipped: true, title: video.title };
     }
 
-    // Try to fetch from noembed.com
     let metadata = await fetchMetadataFromNoembed(video.ytVideoId);
 
     if (!metadata.title) {
-      // Try youtubei.js as fallback
       const youtubeResult = await fetchWithYoutubei(video.ytVideoId);
       if (youtubeResult.metadata.title) {
         metadata = {
@@ -384,7 +389,6 @@ export const refetchMetadata = action({
       throw new Error("Could not fetch metadata from any source");
     }
 
-    // Update video with new metadata
     await ctx.runMutation(internal.videos.updateVideoMetadata, {
       videoId: args.videoId,
       title: metadata.title,

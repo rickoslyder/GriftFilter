@@ -1,23 +1,14 @@
 "use client";
 
-// Force dynamic rendering to avoid static generation issues with Convex
-export const dynamic = "force-dynamic";
-
 import { Suspense } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { useQueryState, parseAsStringEnum } from "nuqs";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import dynamicImport from "next/dynamic";
+import { Card, CardContent } from "@/components/ui/card";
 import { LeaderboardSkeleton } from "@/components/skeletons";
-
-const VideoCard = dynamicImport(
-  () => import("@/components/video-card").then(mod => ({ default: mod.VideoCard })),
-  { loading: () => <div className="animate-pulse bg-muted h-32 rounded-lg" /> }
-);
 import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
-import type { Doc, Id } from "@/convex/_generated/dataModel";
+import type { Doc } from "@/convex/_generated/dataModel";
 
 type AnalysisWithVideo = {
   analysis: Doc<"analyses">;
@@ -27,7 +18,6 @@ type AnalysisWithVideo = {
 const tabParser = parseAsStringEnum(["grifters", "substantive"] as const).withDefault("grifters");
 
 function LeaderboardContent() {
-  // URL-synced tab state: /leaderboard?tab=substantive
   const [activeTab, setActiveTab] = useQueryState("tab", tabParser);
 
   const topGrifters = useQuery(api.analyses.listTopGrifters, { limit: 20 });
@@ -44,7 +34,10 @@ function LeaderboardContent() {
         </p>
       </div>
 
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "grifters" | "substantive" | null)}>
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as "grifters" | "substantive" | null)}
+      >
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="grifters" className="gap-2">
             <span className="text-red-500">🚨</span> Top Grifters
@@ -57,7 +50,8 @@ function LeaderboardContent() {
         <TabsContent value="grifters" className="mt-6">
           <div className="mb-4">
             <p className="text-sm text-muted-foreground">
-              Videos with the highest deception scores. These creators are full of marketing tactics and misleading claims.
+              Videos with the highest deception scores. These creators are full of marketing
+              tactics and misleading claims.
             </p>
           </div>
 
@@ -65,22 +59,25 @@ function LeaderboardContent() {
             <LeaderboardSkeleton />
           ) : topGrifters && topGrifters.length > 0 ? (
             <div className="space-y-4">
-              {topGrifters.map((item: AnalysisWithVideo, index: number) => (
-                item.video && (
-                  <LeaderboardEntry
-                    key={item.analysis._id}
-                    rank={index + 1}
-                    video={item.video}
-                    analysis={item.analysis}
-                    type="grifter"
-                  />
-                )
-              ))}
+              {topGrifters.map(
+                (item: AnalysisWithVideo, index: number) =>
+                  item.video && (
+                    <LeaderboardEntry
+                      key={item.analysis._id}
+                      rank={index + 1}
+                      video={item.video}
+                      analysis={item.analysis}
+                      type="grifter"
+                    />
+                  )
+              )}
             </div>
           ) : (
             <Card>
               <CardContent className="py-12 text-center">
-                <p className="text-muted-foreground">No analyzed videos yet. Submit a video to get started!</p>
+                <p className="text-muted-foreground">
+                  No analyzed videos yet. Submit a video to get started!
+                </p>
               </CardContent>
             </Card>
           )}
@@ -89,7 +86,8 @@ function LeaderboardContent() {
         <TabsContent value="substantive" className="mt-6">
           <div className="mb-4">
             <p className="text-sm text-muted-foreground">
-              Videos with the highest substance scores. These creators deliver real, actionable value.
+              Videos with the highest substance scores. These creators deliver real, actionable
+              value.
             </p>
           </div>
 
@@ -97,22 +95,25 @@ function LeaderboardContent() {
             <LeaderboardSkeleton />
           ) : mostSubstantive && mostSubstantive.length > 0 ? (
             <div className="space-y-4">
-              {mostSubstantive.map((item: AnalysisWithVideo, index: number) => (
-                item.video && (
-                  <LeaderboardEntry
-                    key={item.analysis._id}
-                    rank={index + 1}
-                    video={item.video}
-                    analysis={item.analysis}
-                    type="substantive"
-                  />
-                )
-              ))}
+              {mostSubstantive.map(
+                (item: AnalysisWithVideo, index: number) =>
+                  item.video && (
+                    <LeaderboardEntry
+                      key={item.analysis._id}
+                      rank={index + 1}
+                      video={item.video}
+                      analysis={item.analysis}
+                      type="substantive"
+                    />
+                  )
+              )}
             </div>
           ) : (
             <Card>
               <CardContent className="py-12 text-center">
-                <p className="text-muted-foreground">No analyzed videos yet. Submit a video to get started!</p>
+                <p className="text-muted-foreground">
+                  No analyzed videos yet. Submit a video to get started!
+                </p>
               </CardContent>
             </Card>
           )}
@@ -122,7 +123,6 @@ function LeaderboardContent() {
   );
 }
 
-// Wrap in Suspense for nuqs
 export default function LeaderboardPage() {
   return (
     <Suspense fallback={<LeaderboardSkeleton />}>
@@ -146,25 +146,27 @@ function LeaderboardEntry({
   const scoreType = type === "grifter" ? "deception" : "substance";
 
   return (
-    <Card className={cn(
-      "transition-colors hover:bg-muted/50",
-      type === "grifter" && "border-l-4 border-l-red-500",
-      type === "substantive" && "border-l-4 border-l-green-500"
-    )}>
+    <Card
+      className={cn(
+        "transition-colors hover:bg-muted/50",
+        type === "grifter" && "border-l-4 border-l-red-500",
+        type === "substantive" && "border-l-4 border-l-green-500"
+      )}
+    >
       <CardContent className="flex items-center gap-4 py-4">
-        {/* Rank Badge */}
-        <div className={cn(
-          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg font-bold",
-          rank === 1 && type === "grifter" && "bg-red-500 text-white",
-          rank === 1 && type === "substantive" && "bg-green-500 text-white",
-          rank === 2 && "bg-gray-300 text-gray-800",
-          rank === 3 && "bg-amber-500 text-white",
-          rank > 3 && "bg-muted text-muted-foreground"
-        )}>
+        <div
+          className={cn(
+            "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg font-bold",
+            rank === 1 && type === "grifter" && "bg-red-500 text-white",
+            rank === 1 && type === "substantive" && "bg-green-500 text-white",
+            rank === 2 && "bg-gray-300 text-gray-800",
+            rank === 3 && "bg-amber-500 text-white",
+            rank > 3 && "bg-muted text-muted-foreground"
+          )}
+        >
           {rank}
         </div>
 
-        {/* Thumbnail */}
         {video.thumbnailUrl && (
           <a href={`/video/${video._id}`} className="shrink-0">
             <img
@@ -178,7 +180,6 @@ function LeaderboardEntry({
           </a>
         )}
 
-        {/* Video Info */}
         <div className="min-w-0 flex-1">
           <a href={`/video/${video._id}`} className="hover:underline">
             <h3 className="truncate font-semibold">{video.title || "Untitled Video"}</h3>
@@ -191,14 +192,8 @@ function LeaderboardEntry({
           </p>
         </div>
 
-        {/* Score */}
-        <div className={cn(
-          "shrink-0 rounded-lg px-4 py-2 text-center",
-          getScoreBgColor(score, scoreType)
-        )}>
-          <div className={cn("text-2xl font-bold", getScoreColor(score, scoreType))}>
-            {score}
-          </div>
+        <div className={cn("shrink-0 rounded-lg px-4 py-2 text-center", getScoreBgColor(score, scoreType))}>
+          <div className={cn("text-2xl font-bold", getScoreColor(score, scoreType))}>{score}</div>
           <div className="text-xs text-muted-foreground">
             {type === "grifter" ? "Deception" : "Substance"}
           </div>

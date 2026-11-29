@@ -1,10 +1,13 @@
 // Channel job management for bulk channel analysis
-// Allows analyzing all videos from a channel in a single operation
+// Uses atomic claimChannelJob mutation and explicit error propagation on RSS fetch failure.
 
 import { v } from "convex/values";
 import { query, mutation, internalMutation, internalQuery, action } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { decideChannelJobClaim } from "./domain/analysisLifecycle";
+
+const CHANNEL_FEED_TIMEOUT_MS = 15_000;
 
 // ============================================
 // QUERIES
@@ -43,19 +46,15 @@ export const listActiveChannelJobs = query({
       )
       .collect();
 
-    // Fetch channel info for each job
-    const jobsWithChannels = await Promise.all(
+    return await Promise.all(
       jobs.map(async (job) => {
         const channel = await ctx.db.get(job.channelId);
         return { ...job, channel };
       })
     );
-
-    return jobsWithChannels;
   },
 });
 
-// Internal queries
 export const getNextQueuedChannelJob = internalQuery({
   args: {},
   handler: async (ctx) => {
@@ -77,10 +76,6 @@ export const getChannelJobInternal = internalQuery({
 // MUTATIONS
 // ============================================
 
-/**
- * Submit a new channel for bulk analysis
- * This creates a channel job that will analyze all videos from the channel
- */
 export const submitChannelJob = mutation({
   args: {
     ytChannelId: v.string(),
@@ -90,7 +85,6 @@ export const submitChannelJob = mutation({
     requestedBy: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
-    // Get or create the channel
     const existingChannel = await ctx.db
       .query("channels")
       .withIndex("by_yt_channel_id", (q) => q.eq("ytChannelId", args.ytChannelId))
@@ -108,7 +102,6 @@ export const submitChannelJob = mutation({
       });
     }
 
-    // Check if there's already an active job for this channel
     const existingJob = await ctx.db
       .query("channelJobs")
       .withIndex("by_channel", (q) => q.eq("channelId", channelId))
@@ -122,14 +115,16 @@ export const submitChannelJob = mutation({
       .first();
 
     if (existingJob) {
-      return { success: false, error: "Channel already has an active job", jobId: existingJob._id };
+      return {
+        success: false,
+        error: "Channel already has an active job",
+        jobId: existingJob._id,
+      };
     }
 
-    // Create the channel job
-    // Note: requestedBy is optional since we may not have auth yet
     const jobId = await ctx.db.insert("channelJobs", {
       channelId,
-      requestedBy: args.requestedBy ?? ("" as unknown as Id<"users">), // Placeholder until auth
+      requestedBy: args.requestedBy,
       status: "queued",
       videosProcessed: 0,
       videosFailed: 0,
@@ -142,7 +137,39 @@ export const submitChannelJob = mutation({
   },
 });
 
-// Internal mutations for job processing
+/**
+ * Atomically claim a queued channel job (eliminates TOCTOU double-claim across crons).
+ */
+export const claimChannelJob = internalMutation({
+  args: { jobId: v.id("channelJobs") },
+  handler: async (ctx, args) => {
+    const job = await ctx.db.get(args.jobId);
+    if (!job) {
+      return { claimed: false as const, error: "Job not found" };
+    }
+
+    const decision = decideChannelJobClaim(job.status);
+    if (!decision.allowed) {
+      return { claimed: false as const, error: decision.reason };
+    }
+
+    await ctx.db.patch(args.jobId, {
+      status: decision.nextStatus,
+      startedAt: Date.now(),
+    });
+
+    return {
+      claimed: true as const,
+      job: {
+        _id: job._id,
+        channelId: job.channelId,
+        maxVideos: job.maxVideos,
+        includeShorts: job.includeShorts,
+      },
+    };
+  },
+});
+
 export const updateChannelJobStatus = internalMutation({
   args: {
     jobId: v.id("channelJobs"),
@@ -161,7 +188,6 @@ export const updateChannelJobStatus = internalMutation({
   },
   handler: async (ctx, args) => {
     const { jobId, ...updates } = args;
-
     const patchData: Record<string, unknown> = {};
 
     if (updates.status !== undefined) {
@@ -218,38 +244,35 @@ export const incrementChannelJobProgress = internalMutation({
 // ACTIONS
 // ============================================
 
-/**
- * Process a channel job - fetches videos and queues them for analysis
- */
 export const processChannelJob = action({
   args: { jobId: v.id("channelJobs") },
-  handler: async (ctx, args): Promise<{ success: boolean; videosQueued?: number; error?: string }> => {
-    const job = await ctx.runQuery(internal.channelJobs.getChannelJobInternal, { jobId: args.jobId });
-    if (!job) {
-      return { success: false, error: "Job not found" };
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ success: boolean; videosQueued?: number; error?: string }> => {
+    const claim = await ctx.runMutation(internal.channelJobs.claimChannelJob, {
+      jobId: args.jobId,
+    });
+
+    if (!claim.claimed) {
+      return { success: false, error: claim.error };
     }
 
-    if (job.status !== "queued") {
-      return { success: false, error: `Job is not in queued state (current: ${job.status})` };
-    }
+    const { job } = claim;
 
     try {
-      // Update status to fetching_videos
-      await ctx.runMutation(internal.channelJobs.updateChannelJobStatus, {
-        jobId: args.jobId,
-        status: "fetching_videos",
+      const channel = await ctx.runQuery(api.channels.getChannel, {
+        channelId: job.channelId,
       });
-
-      // Get channel info
-      const channel = await ctx.runQuery(api.channels.getChannel, { channelId: job.channelId });
       if (!channel) {
         throw new Error("Channel not found");
       }
 
-      // Fetch videos from YouTube using the transcripts action
-      // For now, we'll use a simpler approach - get videos that are already in our system
-      // or use the YouTube RSS feed approach
-      const videoIds = await fetchChannelVideoIds(channel.ytChannelId, job.maxVideos, job.includeShorts);
+      const videoIds = await fetchChannelVideoIds(
+        channel.ytChannelId,
+        job.maxVideos,
+        job.includeShorts
+      );
 
       await ctx.runMutation(internal.channelJobs.updateChannelJobStatus, {
         jobId: args.jobId,
@@ -257,15 +280,14 @@ export const processChannelJob = action({
         totalVideos: videoIds.length,
       });
 
-      // Queue each video for analysis
       let videosQueued = 0;
       for (const ytVideoId of videoIds) {
         try {
-          // Check if video already exists and is analyzed
-          const existingVideo = await ctx.runQuery(api.videos.getVideoByYtId, { ytVideoId });
+          const existingVideo = await ctx.runQuery(api.videos.getVideoByYtId, {
+            ytVideoId,
+          });
 
           if (existingVideo?.status === "completed") {
-            // Skip already analyzed videos
             await ctx.runMutation(internal.channelJobs.incrementChannelJobProgress, {
               jobId: args.jobId,
               success: true,
@@ -273,7 +295,6 @@ export const processChannelJob = action({
             continue;
           }
 
-          // Submit new video for analysis
           const url = `https://www.youtube.com/watch?v=${ytVideoId}`;
           const result = await ctx.runMutation(api.videos.submitVideo, { url });
 
@@ -281,7 +302,6 @@ export const processChannelJob = action({
             videosQueued++;
           }
 
-          // Small delay to avoid rate limiting
           await new Promise((resolve) => setTimeout(resolve, 500));
         } catch (err) {
           console.error(`[ChannelJob] Failed to queue video ${ytVideoId}:`, err);
@@ -292,14 +312,12 @@ export const processChannelJob = action({
         }
       }
 
-      // Mark job as completed (actual video processing happens via regular job queue)
       await ctx.runMutation(internal.channelJobs.updateChannelJobStatus, {
         jobId: args.jobId,
         status: "completed",
       });
 
       return { success: true, videosQueued };
-
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       console.error(`[ChannelJob] Failed to process channel job:`, errorMessage);
@@ -314,19 +332,20 @@ export const processChannelJob = action({
   },
 });
 
-/**
- * Process the next queued channel job
- */
 export const processNextChannelJob = action({
   args: {},
-  handler: async (ctx): Promise<{ processed: boolean; jobId?: string; error?: string }> => {
+  handler: async (
+    ctx
+  ): Promise<{ processed: boolean; jobId?: string; error?: string }> => {
     const job = await ctx.runQuery(internal.channelJobs.getNextQueuedChannelJob, {});
 
     if (!job) {
       return { processed: false };
     }
 
-    const result = await ctx.runAction(api.channelJobs.processChannelJob, { jobId: job._id });
+    const result = await ctx.runAction(api.channelJobs.processChannelJob, {
+      jobId: job._id,
+    });
 
     return {
       processed: result.success,
@@ -340,45 +359,28 @@ export const processNextChannelJob = action({
 // HELPERS
 // ============================================
 
-/**
- * Fetch video IDs from a YouTube channel using RSS feed
- * This is a free method that doesn't require API keys
- */
 async function fetchChannelVideoIds(
   ytChannelId: string,
   maxVideos: number,
-  includeShorts: boolean
+  _includeShorts: boolean
 ): Promise<string[]> {
-  try {
-    // YouTube RSS feed URL for channel uploads
-    const feedUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${ytChannelId}`;
+  const feedUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(ytChannelId)}`;
 
-    const response = await fetch(feedUrl);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch channel feed: ${response.status}`);
-    }
-
-    const xml = await response.text();
-
-    // Simple XML parsing for video IDs
-    // Format: <yt:videoId>VIDEO_ID</yt:videoId>
-    const videoIdMatches = xml.matchAll(/<yt:videoId>([^<]+)<\/yt:videoId>/g);
-    const videoIds: string[] = [];
-
-    for (const match of videoIdMatches) {
-      if (videoIds.length >= maxVideos) break;
-
-      const videoId = match[1];
-
-      // If not including shorts, we'd need to check video duration
-      // For now, include all videos from feed (RSS doesn't include duration)
-      videoIds.push(videoId);
-    }
-
-    return videoIds;
-  } catch (error) {
-    console.error("[ChannelJob] Error fetching channel videos:", error);
-    // Return empty array on failure - job will be marked as failed
-    return [];
+  const response = await fetch(feedUrl, {
+    signal: AbortSignal.timeout(CHANNEL_FEED_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch channel feed: ${response.status}`);
   }
+
+  const xml = await response.text();
+  const videoIdMatches = xml.matchAll(/<yt:videoId>([^<]+)<\/yt:videoId>/g);
+  const videoIds: string[] = [];
+
+  for (const match of videoIdMatches) {
+    if (videoIds.length >= maxVideos) break;
+    videoIds.push(match[1]);
+  }
+
+  return videoIds;
 }

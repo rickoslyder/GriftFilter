@@ -4,100 +4,62 @@ import { useQueryState, parseAsStringEnum } from "nuqs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
-import { cn, getScoreColor, getScoreBgColor } from "@/lib/utils";
-import { Doc } from "@/convex/_generated/dataModel";
-import { AlertTriangle, Lightbulb, ListChecks, SkipForward, ShieldCheck, Coins, Download, FileJson, FileText, GraduationCap } from "lucide-react";
+import { cn, getScoreColor, getScoreBgColor, getScoreIndicatorColor } from "@/lib/utils";
+import type { Doc } from "@/convex/_generated/dataModel";
+import {
+  AlertTriangle,
+  Lightbulb,
+  ListChecks,
+  SkipForward,
+  ShieldCheck,
+  Coins,
+  FileJson,
+  FileText,
+  GraduationCap,
+} from "lucide-react";
 import { formatCost, formatTokens } from "@/lib/pricing";
 import { Button } from "@/components/ui/button";
 import { exportToMarkdown, exportToJson, exportToAnki } from "@/lib/export";
+import { parseJsonArray, parseJsonObject } from "@/convex/domain/json";
+import {
+  clampScore,
+  getDeceptionDescription,
+  getSubstanceDescription,
+  getNoveltyDescription,
+  getRigorDescription,
+} from "@/convex/domain/scoring";
+import type {
+  MisleadingPoint,
+  ValidNugget,
+  PlaybookStep,
+  Checklist,
+  VerifierCorrections,
+} from "@/convex/domain/constants";
 
-const sectionParser = parseAsStringEnum(["misleading", "nuggets", "playbook", "skipped", "fairness"] as const).withDefault("misleading");
+const sectionParser = parseAsStringEnum([
+  "misleading",
+  "nuggets",
+  "playbook",
+  "skipped",
+  "fairness",
+] as const).withDefault("misleading");
 
 interface AnalysisResultsProps {
   video: Doc<"videos">;
   analysis: Doc<"analyses">;
 }
 
-interface MisleadingPoint {
-  claim: string;
-  quote: string;
-  timestamp?: string;
-  why_misleading: string;
-  what_would_make_it_true?: string;
-  severity: "minor" | "moderate" | "major" | "egregious";
-}
-
-interface ValidNugget {
-  insight: string;
-  quote: string;
-  timestamp?: string;
-  conditions_when_true: string;
-  confidence: number;
-}
-
-interface PlaybookStep {
-  step_number: number;
-  action: string;
-  details: string;
-  tools_needed: string[];
-  prerequisites: string[];
-  time_estimate: string;
-  cost_estimate: string;
-  failure_modes: string[];
-}
-
-interface Checklist {
-  title: string;
-  context: string;
-  items: string[];
-}
-
-interface CriticCorrection {
-  original_claim: string;
-  issue: string;
-  correction: string;
-  severity: "minor" | "moderate" | "major";
-}
-
-interface ExtractorCorrection {
-  original_item: string;
-  issue: string;
-  correction: string;
-}
-
-interface MissedContext {
-  context: string;
-  impact: string;
-  source: string;
-}
-
-interface VerifierCorrections {
-  critic_corrections?: CriticCorrection[];
-  extractor_corrections?: ExtractorCorrection[];
-  missed_context?: MissedContext[];
-}
-
-// CRITICAL FIX: Safe JSON parsing with error handling
-function safeJsonParse<T>(json: string | undefined, fallback: T): T {
-  if (!json) return fallback;
-  try {
-    return JSON.parse(json) as T;
-  } catch (error) {
-    console.error("JSON parse error:", error, "Input:", json?.slice(0, 100));
-    return fallback;
-  }
-}
-
-// Validate and clamp score to 0-100
-function validateScore(score: number | undefined): number {
-  if (score === undefined || score === null || isNaN(score)) return 0;
-  return Math.max(0, Math.min(100, Math.round(score)));
-}
-
-// Download export file
-function downloadExport(format: "markdown" | "json" | "anki", content: string, title: string): void {
+function downloadExport(
+  format: "markdown" | "json" | "anki",
+  content: string,
+  title: string
+): void {
   const extensions = { markdown: "md", json: "json", anki: "txt" };
-  const mimeTypes = { markdown: "text/markdown", json: "application/json", anki: "text/plain" };
+  const mimeTypes = {
+    markdown: "text/markdown",
+    json: "application/json",
+    anki: "text/plain",
+  };
 
   const blob = new Blob([content], { type: mimeTypes[format] });
   const url = URL.createObjectURL(blob);
@@ -111,7 +73,6 @@ function downloadExport(format: "markdown" | "json" | "anki", content: string, t
   URL.revokeObjectURL(url);
 }
 
-// Convert title to safe filename
 function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -120,22 +81,51 @@ function slugify(text: string): string {
     .slice(0, 50);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
-  // URL-synced section tab: /video/[id]?section=playbook
   const [activeSection, setActiveSection] = useQueryState("section", sectionParser);
 
-  // Safely parse all JSON fields with fallbacks
-  const misleadingPoints = safeJsonParse<MisleadingPoint[]>(analysis.misleadingPoints, []);
-  const validNuggets = safeJsonParse<ValidNugget[]>(analysis.validNuggetsRaw, []);
-  const hardPartsSkipped = safeJsonParse<string[]>(analysis.hardPartsSkipped, []);
-  const actionPlaybook = safeJsonParse<PlaybookStep[]>(analysis.actionPlaybook, []);
-  const checklists = safeJsonParse<Checklist[]>(analysis.checklists, []);
-  const whatToIgnore = safeJsonParse<string[]>(analysis.whatToIgnore, []);
-  const verifierCorrections = safeJsonParse<VerifierCorrections>(analysis.verifierCorrections, {});
+  const misleadingPoints = parseJsonArray<unknown>(analysis.misleadingPoints).filter(
+    (item): item is MisleadingPoint => isPlainObject(item)
+  );
+  const validNuggets = parseJsonArray<unknown>(analysis.validNuggetsRaw).filter(
+    (item): item is ValidNugget => isPlainObject(item)
+  );
+  const hardPartsSkipped = parseJsonArray<unknown>(analysis.hardPartsSkipped)
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item));
+  const actionPlaybook = parseJsonArray<unknown>(analysis.actionPlaybook).filter(
+    (item): item is PlaybookStep => isPlainObject(item)
+  );
+  const checklists = parseJsonArray<unknown>(analysis.checklists).filter(
+    (item): item is Checklist => isPlainObject(item)
+  );
+  const whatToIgnore = parseJsonArray<unknown>(analysis.whatToIgnore)
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item));
+  const rawVerifierCorrections = parseJsonObject<VerifierCorrections & Record<string, unknown>>(
+    analysis.verifierCorrections,
+    {}
+  );
+  const criticCorrections = Array.isArray(rawVerifierCorrections.critic_corrections)
+    ? rawVerifierCorrections.critic_corrections.filter((item) => isPlainObject(item))
+    : [];
+  const extractorCorrections = Array.isArray(rawVerifierCorrections.extractor_corrections)
+    ? rawVerifierCorrections.extractor_corrections.filter((item) => isPlainObject(item))
+    : [];
+  const missedContext = Array.isArray(rawVerifierCorrections.missed_context)
+    ? rawVerifierCorrections.missed_context.filter((item) => isPlainObject(item))
+    : [];
 
-  // Validate scores
-  const deceptionScore = validateScore(analysis.deceptionScore);
-  const substanceScore = validateScore(analysis.substanceScore);
+  const deceptionScore = clampScore(analysis.deceptionScore);
+  const substanceScore = clampScore(analysis.substanceScore);
+  const noveltyScore =
+    analysis.noveltyScore !== undefined ? clampScore(analysis.noveltyScore) : undefined;
+  const rigorScore =
+    analysis.rigorScore !== undefined ? clampScore(analysis.rigorScore) : undefined;
 
   return (
     <div className="space-y-6">
@@ -155,18 +145,10 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             <Progress
               value={deceptionScore}
               className="h-2"
-              indicatorClassName={cn(
-                deceptionScore >= 70 ? "bg-red-500" :
-                deceptionScore >= 40 ? "bg-orange-500" :
-                "bg-green-500"
-              )}
+              indicatorClassName={getScoreIndicatorColor(deceptionScore, "deception")}
             />
             <p className="text-sm text-muted-foreground">
-              {deceptionScore >= 70
-                ? "High grift detected. Major claims are exaggerated or misleading."
-                : deceptionScore >= 40
-                  ? "Moderate marketing spin. Some legitimate content buried under hype."
-                  : "Relatively honest. Claims are mostly realistic and properly caveated."}
+              {getDeceptionDescription(deceptionScore)}
             </p>
           </CardContent>
         </Card>
@@ -185,67 +167,49 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             <Progress
               value={substanceScore}
               className="h-2"
-              indicatorClassName={cn(
-                substanceScore >= 70 ? "bg-green-500" :
-                substanceScore >= 40 ? "bg-yellow-500" :
-                "bg-red-500"
-              )}
+              indicatorClassName={getScoreIndicatorColor(substanceScore, "substance")}
             />
             <p className="text-sm text-muted-foreground">
-              {substanceScore >= 70
-                ? "Genuinely valuable content. Multiple actionable insights."
-                : substanceScore >= 40
-                  ? "Some useful takeaways, but not groundbreaking."
-                  : "Low substance. Mostly filler and self-promotion."}
+              {getSubstanceDescription(substanceScore)}
             </p>
           </CardContent>
         </Card>
       </div>
 
       {/* Secondary Scores (Novelty & Rigor) - only shown if available */}
-      {(analysis.noveltyScore !== undefined || analysis.rigorScore !== undefined) && (
+      {(noveltyScore !== undefined || rigorScore !== undefined) && (
         <div className="grid gap-4 sm:grid-cols-2">
-          {analysis.noveltyScore !== undefined && (
+          {noveltyScore !== undefined && (
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription>Novelty Score</CardDescription>
                 <div className="flex items-end gap-2">
-                  <CardTitle className={cn("text-3xl", getScoreColor(analysis.noveltyScore, "substance"))}>
-                    {analysis.noveltyScore}
+                  <CardTitle className={cn("text-3xl", getScoreColor(noveltyScore, "substance"))}>
+                    {noveltyScore}
                   </CardTitle>
                   <span className="mb-1 text-muted-foreground">/100</span>
                 </div>
               </CardHeader>
               <CardContent>
                 <p className="text-xs text-muted-foreground">
-                  {analysis.noveltyScore >= 70
-                    ? "Original insights not commonly found elsewhere"
-                    : analysis.noveltyScore >= 40
-                      ? "Standard advice with some personal spin"
-                      : "Mostly rehashed content from other sources"}
+                  {getNoveltyDescription(noveltyScore)}
                 </p>
               </CardContent>
             </Card>
           )}
-          {analysis.rigorScore !== undefined && (
+          {rigorScore !== undefined && (
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription>Rigor Score</CardDescription>
                 <div className="flex items-end gap-2">
-                  <CardTitle className={cn("text-3xl", getScoreColor(analysis.rigorScore, "substance"))}>
-                    {analysis.rigorScore}
+                  <CardTitle className={cn("text-3xl", getScoreColor(rigorScore, "substance"))}>
+                    {rigorScore}
                   </CardTitle>
                   <span className="mb-1 text-muted-foreground">/100</span>
                 </div>
               </CardHeader>
               <CardContent>
-                <p className="text-xs text-muted-foreground">
-                  {analysis.rigorScore >= 70
-                    ? "Claims well-supported by evidence and data"
-                    : analysis.rigorScore >= 40
-                      ? "Mix of evidence and anecdotes"
-                      : "Mostly assertions without supporting evidence"}
-                </p>
+                <p className="text-xs text-muted-foreground">{getRigorDescription(rigorScore)}</p>
               </CardContent>
             </Card>
           )}
@@ -254,7 +218,6 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
 
       {/* Stats and Export Row */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        {/* Cost & Token Stats (optional, only if data available) */}
         {(analysis.totalTokensUsed || analysis.totalCost) && (
           <div className="flex items-center gap-4 text-sm text-muted-foreground">
             <Coins className="h-4 w-4" aria-hidden="true" />
@@ -266,26 +229,24 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             )}
             {analysis.modelsUsed && (
               <span className="hidden sm:inline">
-                Models: {(() => {
-                  try {
-                    const models = JSON.parse(analysis.modelsUsed);
-                    return Array.isArray(models) ? models.join(", ") : analysis.modelsUsed;
-                  } catch {
-                    return analysis.modelsUsed;
-                  }
+                Models:{" "}
+                {(() => {
+                  const models = parseJsonArray<string>(analysis.modelsUsed);
+                  return models.length > 0 ? models.join(", ") : analysis.modelsUsed;
                 })()}
               </span>
             )}
           </div>
         )}
 
-        {/* Export Buttons */}
         <div className="flex items-center gap-2 ml-auto">
           <span className="text-xs text-muted-foreground hidden sm:inline">Export:</span>
           <Button
             variant="outline"
             size="sm"
-            onClick={() => downloadExport("markdown", exportToMarkdown({ video, analysis }), video.title)}
+            onClick={() =>
+              downloadExport("markdown", exportToMarkdown({ video, analysis }), video.title)
+            }
             title="Export as Markdown"
           >
             <FileText className="h-4 w-4" aria-hidden="true" />
@@ -323,7 +284,9 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
           </blockquote>
           {analysis.fairTake && (
             <div className="mt-4 rounded bg-muted p-4">
-              <p className="text-sm font-medium text-muted-foreground">Fair Take (Verifier Adjusted)</p>
+              <p className="text-sm font-medium text-muted-foreground">
+                Fair Take (Verifier Adjusted)
+              </p>
               <p className="mt-1 break-words">{analysis.fairTake}</p>
             </div>
           )}
@@ -331,7 +294,11 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
       </Card>
 
       {/* Detailed Analysis */}
-      <Tabs value={activeSection} onValueChange={(v) => setActiveSection(v as typeof activeSection)} className="w-full">
+      <Tabs
+        value={activeSection}
+        onValueChange={(v) => setActiveSection(v as typeof activeSection)}
+        className="w-full"
+      >
         <TabsList className="grid w-full grid-cols-5">
           <TabsTrigger value="misleading" className="gap-1.5 text-xs sm:text-sm">
             <AlertTriangle aria-hidden="true" className="h-4 w-4 hidden sm:inline" />
@@ -373,42 +340,57 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             </Card>
           ) : (
             misleadingPoints.map((point, i) => (
-              <Card key={i} className={cn(
-                "border-l-4",
-                point.severity === "egregious" ? "border-l-red-600" :
-                point.severity === "major" ? "border-l-red-400" :
-                point.severity === "moderate" ? "border-l-orange-400" :
-                "border-l-yellow-400"
-              )}>
+              <Card
+                key={i}
+                className={cn(
+                  "border-l-4",
+                  point.severity === "egregious"
+                    ? "border-l-red-600"
+                    : point.severity === "major"
+                      ? "border-l-red-400"
+                      : point.severity === "moderate"
+                        ? "border-l-orange-400"
+                        : "border-l-yellow-400"
+                )}
+              >
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between">
                     <CardTitle className="text-base">{point.claim}</CardTitle>
-                    <span className={cn(
-                      "rounded-full px-2 py-1 text-xs font-medium",
-                      point.severity === "egregious" ? "bg-red-100 text-red-700" :
-                      point.severity === "major" ? "bg-red-50 text-red-600" :
-                      point.severity === "moderate" ? "bg-orange-50 text-orange-600" :
-                      "bg-yellow-50 text-yellow-600"
-                    )}>
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-1 text-xs font-medium",
+                        point.severity === "egregious"
+                          ? "bg-red-100 text-red-700"
+                          : point.severity === "major"
+                            ? "bg-red-50 text-red-600"
+                            : point.severity === "moderate"
+                              ? "bg-orange-50 text-orange-600"
+                              : "bg-yellow-50 text-yellow-600"
+                      )}
+                    >
                       {point.severity}
                     </span>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="rounded bg-muted p-3">
-                    <p className="text-sm italic">"{point.quote}"</p>
+                    <p className="text-sm italic">&ldquo;{point.quote}&rdquo;</p>
                     {point.timestamp && (
                       <p className="mt-1 text-xs text-muted-foreground">@ {point.timestamp}</p>
                     )}
                   </div>
                   <div>
-                    <p className="text-sm font-medium">Why it's misleading:</p>
-                    <p className="text-sm text-muted-foreground break-words">{point.why_misleading}</p>
+                    <p className="text-sm font-medium">Why it&apos;s misleading:</p>
+                    <p className="text-sm text-muted-foreground break-words">
+                      {point.why_misleading}
+                    </p>
                   </div>
                   {point.what_would_make_it_true && (
                     <div>
                       <p className="text-sm font-medium">When it might be true:</p>
-                      <p className="text-sm text-muted-foreground break-words">{point.what_would_make_it_true}</p>
+                      <p className="text-sm text-muted-foreground break-words">
+                        {point.what_would_make_it_true}
+                      </p>
                     </div>
                   )}
                 </CardContent>
@@ -437,14 +419,16 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="rounded bg-muted p-3">
-                    <p className="text-sm italic">"{nugget.quote}"</p>
+                    <p className="text-sm italic">&ldquo;{nugget.quote}&rdquo;</p>
                     {nugget.timestamp && (
                       <p className="mt-1 text-xs text-muted-foreground">@ {nugget.timestamp}</p>
                     )}
                   </div>
                   <div>
                     <p className="text-sm font-medium">When this works:</p>
-                    <p className="text-sm text-muted-foreground break-words">{nugget.conditions_when_true}</p>
+                    <p className="text-sm text-muted-foreground break-words">
+                      {nugget.conditions_when_true}
+                    </p>
                   </div>
                 </CardContent>
               </Card>
@@ -485,7 +469,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                         </span>
                       )}
                     </div>
-                    {step.tools_needed.length > 0 && (
+                    {Array.isArray(step.tools_needed) && step.tools_needed.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {step.tools_needed.map((tool, i) => (
                           <span key={i} className="rounded bg-muted px-2 py-1 text-xs">
@@ -494,7 +478,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                         ))}
                       </div>
                     )}
-                    {step.failure_modes.length > 0 && (
+                    {Array.isArray(step.failure_modes) && step.failure_modes.length > 0 && (
                       <div className="rounded border border-orange-200 bg-orange-50 p-3">
                         <p className="text-xs font-medium text-orange-700">Watch out for:</p>
                         <ul className="mt-1 list-inside list-disc text-xs text-orange-600">
@@ -512,29 +496,33 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <div className="mt-6 space-y-4">
                   <h3 className="text-lg font-semibold">Checklists</h3>
                   {checklists.map((checklist, i) => (
-                    <Card key={i}>
-                      <CardHeader className="pb-2">
-                        <CardTitle className="text-base">{checklist.title}</CardTitle>
-                        <CardDescription>{checklist.context}</CardDescription>
-                      </CardHeader>
-                      <CardContent>
-                        <ul className="space-y-2">
-                          {checklist.items.map((item, j) => (
-                            <li key={j} className="text-sm">
-                              <label className="flex items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  id={`checklist-${i}-item-${j}`}
-                                  className="h-4 w-4 rounded border-gray-300"
-                                />
-                                <span>{item.replace(/^\[[ x]?\]\s*/, "")}</span>
-                              </label>
-                            </li>
-                          ))}
-                        </ul>
-                      </CardContent>
-                    </Card>
-                  ))}
+                      <Card key={i}>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-base">{checklist.title}</CardTitle>
+                          <CardDescription>{checklist.context}</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                          <ul className="space-y-2">
+                            {(Array.isArray(checklist.items) ? checklist.items : []).map((item, j) => (
+                              <li key={j} className="text-sm">
+                                <label className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    id={`checklist-${i}-item-${j}`}
+                                    className="h-4 w-4 rounded border-gray-300"
+                                  />
+                                  <span>
+                                    {typeof item === "string"
+                                      ? item.replace(/^\[[ x]?\]\s*/, "")
+                                      : String(item ?? "")}
+                                  </span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        </CardContent>
+                      </Card>
+                    ))}
                 </div>
               )}
             </>
@@ -544,7 +532,7 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
         <TabsContent value="skipped" className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Hard Parts They Didn't Mention</CardTitle>
+              <CardTitle className="text-base">Hard Parts They Didn&apos;t Mention</CardTitle>
               <CardDescription>
                 Important considerations the creator conveniently skipped
               </CardDescription>
@@ -556,7 +544,8 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <ul className="space-y-2">
                   {hardPartsSkipped.map((part, i) => (
                     <li key={i} className="flex items-start gap-2">
-                      <svg aria-hidden="true"
+                      <svg
+                        aria-hidden="true"
                         className="mt-1 h-4 w-4 shrink-0 text-orange-500"
                         fill="none"
                         viewBox="0 0 24 24"
@@ -587,7 +576,8 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 <ul className="space-y-2">
                   {whatToIgnore.map((item, i) => (
                     <li key={i} className="flex items-start gap-2">
-                      <svg aria-hidden="true"
+                      <svg
+                        aria-hidden="true"
                         className="mt-1 h-4 w-4 shrink-0 text-red-500"
                         fill="none"
                         viewBox="0 0 24 24"
@@ -610,7 +600,6 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
         </TabsContent>
 
         <TabsContent value="fairness" className="space-y-4">
-          {/* Fair Take Summary */}
           {analysis.fairTake && (
             <Card className="border-l-4 border-l-blue-500">
               <CardHeader>
@@ -625,71 +614,86 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             </Card>
           )}
 
-          {/* Critic Corrections */}
-          {verifierCorrections.critic_corrections && verifierCorrections.critic_corrections.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Critic Corrections</CardTitle>
-                <CardDescription>
-                  Places where the initial harsh assessment needed adjustment
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {verifierCorrections.critic_corrections.map((correction, i) => (
-                  <div key={i} className={cn(
-                    "rounded-lg border p-4",
-                    correction.severity === "major" ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950" :
-                    correction.severity === "moderate" ? "border-orange-200 bg-orange-50 dark:border-orange-900 dark:bg-orange-950" :
-                    "border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950"
-                  )}>
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="text-sm font-medium">Original Claim</p>
-                      <span className={cn(
-                        "rounded-full px-2 py-0.5 text-xs font-medium",
-                        correction.severity === "major" ? "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300" :
-                        correction.severity === "moderate" ? "bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300" :
-                        "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300"
-                      )}>
-                        {correction.severity}
-                      </span>
+          {criticCorrections.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Critic Corrections</CardTitle>
+                  <CardDescription>
+                    Places where the initial harsh assessment needed adjustment
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {criticCorrections.map((correction, i) => (
+                    <div
+                      key={i}
+                      className={cn(
+                        "rounded-lg border p-4",
+                        correction.severity === "major"
+                          ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950"
+                          : correction.severity === "moderate"
+                            ? "border-orange-200 bg-orange-50 dark:border-orange-900 dark:bg-orange-950"
+                            : "border-yellow-200 bg-yellow-50 dark:border-yellow-900 dark:bg-yellow-950"
+                      )}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <p className="text-sm font-medium">Original Claim</p>
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-xs font-medium",
+                            correction.severity === "major"
+                              ? "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
+                              : correction.severity === "moderate"
+                                ? "bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300"
+                                : "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300"
+                          )}
+                        >
+                          {correction.severity}
+                        </span>
+                      </div>
+                      <p className="text-sm text-muted-foreground italic mb-3">
+                        &ldquo;{correction.original_claim}&rdquo;
+                      </p>
+                      <p className="text-sm font-medium">Issue</p>
+                      <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
+                      <p className="text-sm font-medium text-green-600 dark:text-green-400">
+                        Correction
+                      </p>
+                      <p className="text-sm">{correction.correction}</p>
                     </div>
-                    <p className="text-sm text-muted-foreground italic mb-3">"{correction.original_claim}"</p>
-                    <p className="text-sm font-medium">Issue</p>
-                    <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
-                    <p className="text-sm font-medium text-green-600 dark:text-green-400">Correction</p>
-                    <p className="text-sm">{correction.correction}</p>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
+                  ))}
+                </CardContent>
+              </Card>
+            )}
 
-          {/* Extractor Corrections */}
-          {verifierCorrections.extractor_corrections && verifierCorrections.extractor_corrections.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Extractor Corrections</CardTitle>
-                <CardDescription>
-                  Adjustments to the extracted actionable content
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {verifierCorrections.extractor_corrections.map((correction, i) => (
-                  <div key={i} className="rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950 p-4">
-                    <p className="text-sm font-medium">Original Item</p>
-                    <p className="text-sm text-muted-foreground italic mb-3">"{correction.original_item}"</p>
-                    <p className="text-sm font-medium">Issue</p>
-                    <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
-                    <p className="text-sm font-medium text-green-600 dark:text-green-400">Correction</p>
-                    <p className="text-sm">{correction.correction}</p>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
+          {extractorCorrections.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Extractor Corrections</CardTitle>
+                  <CardDescription>Adjustments to the extracted actionable content</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {extractorCorrections.map((correction, i) => (
+                    <div
+                      key={i}
+                      className="rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950 p-4"
+                    >
+                      <p className="text-sm font-medium">Original Item</p>
+                      <p className="text-sm text-muted-foreground italic mb-3">
+                        &ldquo;{correction.original_item}&rdquo;
+                      </p>
+                      <p className="text-sm font-medium">Issue</p>
+                      <p className="text-sm text-muted-foreground mb-3">{correction.issue}</p>
+                      <p className="text-sm font-medium text-green-600 dark:text-green-400">
+                        Correction
+                      </p>
+                      <p className="text-sm">{correction.correction}</p>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
 
-          {/* Missed Context */}
-          {verifierCorrections.missed_context && verifierCorrections.missed_context.length > 0 && (
+          {missedContext.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Missed Context</CardTitle>
@@ -698,8 +702,11 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                {verifierCorrections.missed_context.map((context, i) => (
-                  <div key={i} className="rounded-lg border border-purple-200 bg-purple-50 dark:border-purple-900 dark:bg-purple-950 p-4">
+                {missedContext.map((context, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg border border-purple-200 bg-purple-50 dark:border-purple-900 dark:bg-purple-950 p-4"
+                  >
                     <p className="text-sm font-medium">Context</p>
                     <p className="text-sm mb-3">{context.context}</p>
                     <p className="text-sm font-medium">Impact on Assessment</p>
@@ -711,21 +718,20 @@ export function AnalysisResults({ video, analysis }: AnalysisResultsProps) {
             </Card>
           )}
 
-          {/* No corrections message */}
           {!analysis.fairTake &&
-            (!verifierCorrections.critic_corrections || verifierCorrections.critic_corrections.length === 0) &&
-            (!verifierCorrections.extractor_corrections || verifierCorrections.extractor_corrections.length === 0) &&
-            (!verifierCorrections.missed_context || verifierCorrections.missed_context.length === 0) && (
-            <Card>
-              <CardContent className="py-8 text-center">
-                <ShieldCheck className="h-12 w-12 mx-auto text-green-500 mb-4" />
-                <p className="font-medium">Verification Passed</p>
-                <p className="text-sm text-muted-foreground mt-1">
-                  The initial analysis was accurate and fair. No corrections needed.
-                </p>
-              </CardContent>
-            </Card>
-          )}
+            criticCorrections.length === 0 &&
+            extractorCorrections.length === 0 &&
+            missedContext.length === 0 && (
+              <Card>
+                <CardContent className="py-8 text-center">
+                  <ShieldCheck className="h-12 w-12 mx-auto text-green-500 mb-4" />
+                  <p className="font-medium">Verification Passed</p>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    The initial analysis was accurate and fair. No corrections needed.
+                  </p>
+                </CardContent>
+              </Card>
+            )}
         </TabsContent>
       </Tabs>
     </div>

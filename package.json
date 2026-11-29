@@ -7,7 +7,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "convex": "convex dev"
+    "convex": "convex dev",
+    "typecheck": "tsc --noEmit && tsc -p convex/tsconfig.json --noEmit && npm --prefix analysis-worker run build",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-resolve-hook.mjs --test tests/*.test.ts",
+    "export:lean": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-resolve-hook.mjs scripts/export-state-tables.mjs",
+    "check:lean-drift": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-resolve-hook.mjs scripts/export-state-tables.mjs --check",
+    "verify:tla": "node scripts/verify-tla.mjs",
+    "verify:lean": "npm run check:lean-drift && (cd formal/lean && lake build) && node scripts/check-lean-axioms.mjs",
+    "check:ratchets": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-resolve-hook.mjs scripts/check-architecture-ratchets.mjs",
+    "verify:all": "npm run typecheck && npm run lint && npm test && npm run check:ratchets && npm run verify:tla && npm run verify:lean && npm run build"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.1.0",

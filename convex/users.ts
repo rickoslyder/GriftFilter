@@ -3,7 +3,7 @@
 
 import { v } from "convex/values";
 import { query, mutation, internalMutation, internalQuery } from "./_generated/server";
-import type { Id, Doc } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 
 // ============================================
 // TIER CONFIGURATION

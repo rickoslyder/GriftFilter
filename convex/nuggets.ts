@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { query, action, internalMutation, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import type { Id, Doc } from "./_generated/dataModel";
+import { categorizeNugget } from "./domain/scoring";
 
 export const getNuggetsByVideo = query({
   args: { videoId: v.id("videos") },
@@ -71,35 +72,6 @@ export const getHighConfidenceNuggets = query({
     return nuggets.filter((n) => n.confidence >= minConfidence).slice(0, limit);
   },
 });
-
-// Categorize nugget based on content
-function categorizeNugget(insight: string): "tactic" | "tool" | "framework" | "principle" | "warning" | "template" | "checklist" | "other" {
-  const lower = insight.toLowerCase();
-
-  if (lower.includes("template") || lower.includes("script") || lower.includes("copy this")) {
-    return "template";
-  }
-  if (lower.includes("checklist") || lower.includes("steps") || lower.includes("process")) {
-    return "checklist";
-  }
-  if (lower.includes("warning") || lower.includes("avoid") || lower.includes("don't") || lower.includes("mistake")) {
-    return "warning";
-  }
-  if (lower.includes("framework") || lower.includes("model") || lower.includes("system")) {
-    return "framework";
-  }
-  if (lower.includes("principle") || lower.includes("rule") || lower.includes("always") || lower.includes("never")) {
-    return "principle";
-  }
-  if (lower.includes("tool") || lower.includes("software") || lower.includes("app") || lower.includes("use ")) {
-    return "tool";
-  }
-  if (lower.includes("tactic") || lower.includes("strategy") || lower.includes("technique") || lower.includes("hack")) {
-    return "tactic";
-  }
-
-  return "other";
-}
 
 export const createNuggetsFromAnalysis = internalMutation({
   args: {
